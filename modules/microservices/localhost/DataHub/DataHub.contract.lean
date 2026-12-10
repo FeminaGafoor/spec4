@@ -9,10 +9,19 @@ open Classical
 <?what>localhost http contract for records files sync pages and state of one corpora hub
 <?how>calls reach c7.datahub.sapi4.localhost through lhregistry which adds the corpora header
 kind microservice one per corpora per machine
-boundary localhost HTTP only · key in path · after in query · corpora in header X-Sapi4-Corpora · raw bytes in body
+boundary terminal command datahub CORPORA DATA_FOLDER HUB_PORT REGISTRY_PORT [PEER] · localhost HTTP · key in path · after in query · corpora in header X-Sapi4-Corpora · raw bytes in body
 -/
 
 /- Pure code -/
+
+/-<contract>datahub c7 /tmp/hub-a 51400 8080 -> listens on 127.0.0.1:51400 then PUT /registrations/c7/datahub {"port":51400} at registry port 8080-/
+/-<contract>datahub c7 /tmp/hub-b 51401 8080 127.0.0.1:51400 -> syncs from the hub at 127.0.0.1:51400 then ready-/
+/-<contract>datahub C7 /tmp/hub-a 51400 8080 -> exits nonzero without listening-/
+def StartArguments (config : DataHubConfig) (arguments : List String) (started : Bool) : Prop :=
+  let requiredArguments : List String :=
+    [config.corporaId, config.dataFolder, toString config.hubPort.toNat, toString config.registryPort.toNat]
+  let argumentsGiven : Prop := arguments = requiredArguments ++ config.syncPeer.toList
+  argumentsGiven → (started = true ↔ ValidLabel config config.corporaId)
 
 /-<contract>DELETE /records/notes -> call at key notes with method DELETE-/
 def CallAtKey (basePath : UrlPath) (method : HttpMethod) (key : RecordKey) (request : HubRequest) : Prop :=

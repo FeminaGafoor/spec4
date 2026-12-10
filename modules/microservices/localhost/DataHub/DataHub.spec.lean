@@ -30,6 +30,8 @@ abbrev IpAddress := String
 
 abbrev PeerAddress := String
 
+abbrev FolderPath := String
+
 abbrev HeaderName := String
 
 abbrev UrlPath := String
@@ -51,6 +53,9 @@ abbrev FileBytes := ByteArray
 structure DataHubConfig where
   corporaId : CorporaId
   serviceName : {value : ServiceName // value = "datahub"}
+  dataFolder : FolderPath
+  hubPort : Port
+  registryPort : Port
   loopbackAddress : {value : IpAddress // value = "127.0.0.1"}
   maxLabelLength : {value : Length // value = 63}
   maxFileBytes : {value : ByteCount // value = 10485760}
@@ -132,14 +137,14 @@ def LatestRecordWins (log : RecordLog) (key : RecordKey) (result : Except HubErr
     if latestRecord.kind = .tombstone then result = .error .notFound
     else result = .ok latestRecord
 
-/-<proposition>a valid record write appends one put record otherwise nothing changes-/
+/-<proposition>a valid record write appends one put record else nothing changes-/
 def RecordWrite (config : DataHubConfig) (logBefore logAfter : RecordLog)
     (newRecord : Record) (accepted : Bool) : Prop :=
   let appended : Prop := newRecord.kind = .put ∧ RecordsAppendOnly logBefore logAfter newRecord ∧ accepted
   let unchanged : Prop := logAfter = logBefore ∧ ¬ accepted
   if ValidLabel config newRecord.key then appended else unchanged
 
-/-<proposition>a file and its record share one key and are written together or nothing changes-/
+/-<proposition>a file and its record share one key and are written together or not at all-/
 def FileWriteWithRecord (config : DataHubConfig) (storesBefore storesAfter : HubStores)
     (newRecord : Record) (fileBytes : FileBytes) (accepted : Bool) : Prop :=
   let fileName : FileName := newRecord.key
@@ -153,7 +158,7 @@ def FileWriteWithRecord (config : DataHubConfig) (storesBefore storesAfter : Hub
   let unchanged : Prop := storesAfter = storesBefore ∧ ¬ accepted
   if sizeAllowed ∧ ValidLabel config fileName then bothWritten else unchanged
 
-/-<proposition>deleting a live key appends a tombstone and erases its file otherwise nothing changes-/
+/-<proposition>deleting a live key appends a tombstone and erases its file-/
 def DeleteWritesTombstone (storesBefore storesAfter : HubStores) (latestRecord : Except HubError Record)
     (tombstone : Record) (accepted : Bool) : Prop :=
   let tombstoneAppended : Prop := RecordsAppendOnly storesBefore.records storesAfter.records tombstone
@@ -166,7 +171,7 @@ def DeleteWritesTombstone (storesBefore storesAfter : HubStores) (latestRecord :
     tombstoneShape ∧ tombstoneAppended ∧ fileErased ∧ accepted
   | .error _ => unchanged
 
-/-<proposition>the hub moves from empty to syncing to ready and skips syncing only without a peer-/
+/-<proposition>state goes empty syncing ready and skips syncing only without a peer-/
 def SyncStateMoves (config : DataHubConfig) (stateBefore stateAfter : HubState) : Prop :=
   let peerGiven : Prop := config.syncPeer.isSome
   let startsSync : Prop := stateBefore = .empty ∧ stateAfter = .syncing ∧ peerGiven
@@ -190,28 +195,27 @@ def SyncCatchesUp (config : DataHubConfig) (peerCorpora : CorporaId)
 def ServesOnlyWhenReady (state : HubState) (result : Except HubError Unit) : Prop :=
   state ≠ .ready → result = .error .notReady
 
-/-<proposition>the hub serves only on loopback-/
-def LoopbackOnly (config : DataHubConfig) (boundAddress : IpAddress) (started : Bool) : Prop :=
+/-<proposition>the hub serves only on loopback at its hub port-/
+def LoopbackOnly (config : DataHubConfig) (boundAddress : IpAddress) (boundPort : Port) (started : Bool) : Prop :=
   /-<!security-check>listens only on loopback so other machines cannot reach the hub-/
   let listensLocally : Prop := boundAddress = config.loopbackAddress.val
-  started → listensLocally
+  started → listensLocally ∧ boundPort = config.hubPort
 
-/-<proposition>requests for another corpora are refused and change nothing-/
+/-<proposition>requests for another corpora are refused unchanged-/
 def OwnCorporaOnly (config : DataHubConfig) (requestCorpora : Option CorporaId)
     (storesBefore storesAfter : HubStores) (result : Except HubError Unit) : Prop :=
-  /-<!security-check>a request for another corpora cannot read or change this corpora-/
+  /-<!security-check>another corpora cannot read or change this one-/
   let ownCorpora : Prop := requestCorpora = some config.corporaId
   let refused : Prop := result = .error .wrongCorpora ∧ storesAfter = storesBefore
   ¬ ownCorpora → refused
 
-/-<proposition>the hub registers its own route and bound port only after it listens-/
+/-<proposition>the hub registers its own route and hub port only after it listens-/
 def RegistersAfterListening (config : DataHubConfig) (registeredCorpora : CorporaId)
-    (registeredService : ServiceName) (registeredPort boundPort : Port) (listening registered : Bool) : Prop :=
+    (registeredService : ServiceName) (registeredPort : Port) (listening registered : Bool) : Prop :=
   let sameRoute : Prop := registeredCorpora = config.corporaId ∧ registeredService = config.serviceName.val
-  let samePort : Prop := registeredPort = boundPort
-  registered → listening ∧ sameRoute ∧ samePort
+  registered → listening ∧ sameRoute ∧ registeredPort = config.hubPort
 
-/-<proposition>each hub error answers with its http status code-/
+/-<proposition>each hub error has one http status-/
 def ErrorStatus (error : HubError) (status : StatusCode) : Prop :=
   match error with
   | .badKey => status = 400
