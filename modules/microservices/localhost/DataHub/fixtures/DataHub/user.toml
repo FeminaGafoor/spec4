@@ -1,0 +1,103 @@
+# Pure code
+# each step is one step 3 FixtureStep · action is a TestAction · expected is an Expectation
+# json replies are compared after parsing · size checks a body of that many fill bytes
+
+[cases.user-write-read-delete]
+kind = "user"
+covers = ["putRecordCall", "recordWrite", "recordsAppendOnly", "getRecordCall", "latestRecordWins", "putFileCall", "fileWriteWithRecord", "getFileCall", "deleteRecordCall", "deleteWritesTombstone"]
+
+[[cases.user-write-read-delete.steps]]
+action.startHub = { start = { hub = "a", corpora = "c7", port = 51400 } }
+expected = "done"
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/records/notes", corpora = "c7", text = "hi" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":1,"key":"notes","kind":"put","body":"hi","fileName":null}' } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/records/notes", corpora = "c7" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":1,"key":"notes","kind":"put","body":"hi","fileName":null}' } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/records/notes", corpora = "c7", text = "hello" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":2,"key":"notes","kind":"put","body":"hello","fileName":null}' } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/records/notes", corpora = "c7" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":2,"key":"notes","kind":"put","body":"hello","fileName":null}' } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/files/report", corpora = "c7", size = 1024 } }
+expected.replied = { reply = { status = 200, json = '{"sequence":3,"key":"report","kind":"put","body":"","fileName":"report"}' } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/files/report", corpora = "c7" } }
+expected.replied = { reply = { status = 200, size = 1024 } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "DELETE", path = "/records/report", corpora = "c7" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":4,"key":"report","kind":"tombstone","body":"","fileName":"report"}' } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/records/report", corpora = "c7" } }
+expected.replied = { reply = { status = 404 } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/files/report", corpora = "c7" } }
+expected.replied = { reply = { status = 404 } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/records?after=0", corpora = "c7" } }
+expected.replied = { reply = { status = 200, json = '[{"sequence":1,"key":"notes","kind":"put","body":"hi","fileName":null},{"sequence":2,"key":"notes","kind":"put","body":"hello","fileName":null},{"sequence":3,"key":"report","kind":"put","body":"","fileName":"report"},{"sequence":4,"key":"report","kind":"tombstone","body":"","fileName":"report"}]' } }
+[cases.user-sync-new-machine]
+kind = "user"
+covers = ["startArguments", "syncStateMoves", "syncCatchesUp", "syncPageCall", "stateCall"]
+
+[[cases.user-sync-new-machine.steps]]
+action.startHub = { start = { hub = "a", corpora = "c7", port = 51400 } }
+expected = "done"
+
+[[cases.user-sync-new-machine.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/records/notes", corpora = "c7", text = "hi" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":1,"key":"notes","kind":"put","body":"hi","fileName":null}' } }
+
+[[cases.user-sync-new-machine.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/files/report", corpora = "c7", size = 1024 } }
+expected.replied = { reply = { status = 200, json = '{"sequence":2,"key":"report","kind":"put","body":"","fileName":"report"}' } }
+
+[[cases.user-sync-new-machine.steps]]
+action.startHub = { start = { hub = "b", corpora = "c7", port = 51401, peerPort = 51400 } }
+expected = "done"
+
+[[cases.user-sync-new-machine.steps]]
+action.waitState = { hub = "b", state = "ready" }
+expected = "done"
+
+[[cases.user-sync-new-machine.steps]]
+action.call = { hub = "b", request = { method = "GET", path = "/records/notes", corpora = "c7" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":1,"key":"notes","kind":"put","body":"hi","fileName":null}' } }
+
+[[cases.user-sync-new-machine.steps]]
+action.call = { hub = "b", request = { method = "GET", path = "/files/report", corpora = "c7" } }
+expected.replied = { reply = { status = 200, size = 1024 } }
+
+[[cases.user-sync-new-machine.steps]]
+action.call = { hub = "b", request = { method = "GET", path = "/records?after=1", corpora = "c7" } }
+expected.replied = { reply = { status = 200, json = '[{"sequence":2,"key":"report","kind":"put","body":"","fileName":"report"}]' } }
+
+[[cases.user-sync-new-machine.steps]]
+action.call = { hub = "b", request = { method = "GET", path = "/state", corpora = "c7" } }
+expected.replied = { reply = { status = 200, json = '{"state":"ready"}' } }
+[cases.user-registers]
+kind = "user"
+covers = ["registersAfterListening", "startArguments"]
+
+[[cases.user-registers.steps]]
+action.startHub = { start = { hub = "a", corpora = "c7", port = 51400 } }
+expected = "done"
+
+[[cases.user-registers.steps]]
+action = "readRegistrations"
+expected.registrations = { paths = ["/registrations/c7/datahub"] }
+# IO
+# the runner starts the registry mock and the hubs · hub a listens on 51400 and hub b on 51401

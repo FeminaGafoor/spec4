@@ -10,6 +10,7 @@ open Classical
 <?how>calls reach c7.datahub.sapi4.localhost through lhregistry which adds the corpora header
 kind microservice one per corpora per machine
 boundary terminal command datahub CORPORA DATA_FOLDER HUB_PORT REGISTRY_PORT [PEER] · localhost HTTP · key in path · after in query · corpora in header X-Sapi4-Corpora · raw bytes in body
+replies are one json record a json array of records a state object or raw file bytes · errors have an empty body
 -/
 
 /- Pure code -/
@@ -45,7 +46,7 @@ def CallGuard (config : DataHubConfig) (contractConfig : DataHubContractConfig)
 def Admitted (config : DataHubConfig) (stores : HubStores) (request : HubRequest) : Prop :=
   request.requestCorpora = some config.corporaId ∧ stores.state = .ready
 
-/-<contract>PUT /records/notes body "hi" with 3 records -> 200 record notes put sequence 4 body "hi"-/
+/-<contract>PUT /records/notes body "hi" with 3 records -> 200 {"sequence":4,"key":"notes","kind":"put","body":"hi","fileName":null}-/
 /-<contract>PUT /records/Notes body "hi" -> 400 store unchanged-/
 def PutRecordCall (config : DataHubConfig) (contractConfig : DataHubContractConfig) (key : RecordKey)
     (newRecord : Record) (storesBefore storesAfter : HubStores) (request : HubRequest) (accepted : Bool)
@@ -60,7 +61,7 @@ def PutRecordCall (config : DataHubConfig) (contractConfig : DataHubContractConf
     else ErrorStatus .badKey response.status
   isCall ∧ Admitted config storesBefore request → recordForKey ∧ bodyKept ∧ written ∧ filesKept ∧ status
 
-/-<contract>GET /records/notes -> 200 latest notes record-/
+/-<contract>GET /records/notes -> 200 {"sequence":4,"key":"notes","kind":"put","body":"hi","fileName":null}-/
 /-<contract>GET /records/notes after DELETE /records/notes -> 404-/
 /-<contract>GET /records/unknown -> 404-/
 def GetRecordCall (config : DataHubConfig) (contractConfig : DataHubContractConfig) (key : RecordKey)
@@ -73,7 +74,7 @@ def GetRecordCall (config : DataHubConfig) (contractConfig : DataHubContractConf
     | .error error => ErrorStatus error response.status
   isCall ∧ Admitted config stores request → latest ∧ answered
 
-/-<contract>DELETE /records/report -> 200 tombstone report appended and file report erased-/
+/-<contract>DELETE /records/report with 5 records -> 200 {"sequence":6,"key":"report","kind":"tombstone","body":"","fileName":"report"} and file report erased-/
 /-<contract>DELETE /records/report twice -> second 404 store unchanged-/
 def DeleteRecordCall (config : DataHubConfig) (contractConfig : DataHubContractConfig) (key : RecordKey)
     (storesBefore storesAfter : HubStores) (request : HubRequest) (latestRecord : Except HubError Record)
@@ -84,7 +85,7 @@ def DeleteRecordCall (config : DataHubConfig) (contractConfig : DataHubContractC
   let status : Prop := if accepted then response.status = 200 else ErrorStatus .notFound response.status
   isCall ∧ Admitted config storesBefore request → latest ∧ deleted ∧ status
 
-/-<contract>PUT /files/report body 3 MB pdf -> 200 file report and record report written together-/
+/-<contract>PUT /files/report body 3 MB pdf with 4 records -> 200 {"sequence":5,"key":"report","kind":"put","body":"","fileName":"report"}-/
 /-<contract>PUT /files/report body 11 MB -> 413 store unchanged-/
 /-<contract>PUT /files/Report body 1 KB -> 400 store unchanged-/
 def PutFileCall (config : DataHubConfig) (contractConfig : DataHubContractConfig) (key : RecordKey)
@@ -111,9 +112,9 @@ def GetFileCall (config : DataHubConfig) (contractConfig : DataHubContractConfig
     | none => ErrorStatus .notFound response.status
   isCall ∧ Admitted config stores request → answered
 
-/-<contract>GET /records?after=2 with 5 records and page limit 100 -> 200 page records 3 4 5-/
+/-<contract>GET /records?after=2 with 5 records and page limit 100 -> 200 [{"sequence":3,...},{"sequence":4,...},{"sequence":5,...}]-/
 /-<contract>GET /records?after=0 with 250 records and page limit 100 -> 200 page records 1 to 100-/
-/-<contract>GET /records?after=5 with 5 records -> 200 empty page-/
+/-<contract>GET /records?after=5 with 5 records -> 200 []-/
 def SyncPageCall (config : DataHubConfig) (contractConfig : DataHubContractConfig) (afterSequence : Sequence)
     (stores : HubStores) (request : HubRequest) (response : HubResponse) : Prop :=
   let isCall : Prop :=
@@ -125,7 +126,7 @@ def SyncPageCall (config : DataHubConfig) (contractConfig : DataHubContractConfi
   let pageFull : Prop := response.page.length = pageSize
   isCall ∧ Admitted config stores request → response.status = 200 ∧ pageInOrder ∧ pageFull
 
-/-<contract>GET /state while syncing -> 200 state syncing-/
+/-<contract>GET /state while syncing -> 200 {"state":"syncing"}-/
 /-<contract>GET /state with X-Sapi4-Corpora c8 at hub c7 -> 403-/
 def StateCall (config : DataHubConfig) (contractConfig : DataHubContractConfig) (stores : HubStores)
     (request : HubRequest) (response : HubResponse) : Prop :=

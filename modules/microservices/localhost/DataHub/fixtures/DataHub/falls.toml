@@ -1,0 +1,87 @@
+# Pure code
+# each step is one step 3 FixtureStep · action is a TestAction · expected is an Expectation
+# json replies are compared after parsing · size checks a body of that many fill bytes
+
+[cases.falls-bad-input]
+kind = "falls"
+covers = ["validLabel", "errorStatus", "putRecordCall", "putFileCall", "deleteRecordCall"]
+
+[[cases.falls-bad-input.steps]]
+action.startHub = { start = { hub = "a", corpora = "c7", port = 51400 } }
+expected = "done"
+
+[[cases.falls-bad-input.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/records/Notes", corpora = "c7", text = "hi" } }
+expected.replied = { reply = { status = 400 } }
+
+[[cases.falls-bad-input.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/files/report", corpora = "c7", size = 11534336 } }
+expected.replied = { reply = { status = 413 } }
+
+[[cases.falls-bad-input.steps]]
+action.call = { hub = "a", request = { method = "DELETE", path = "/records/missing", corpora = "c7" } }
+expected.replied = { reply = { status = 404 } }
+
+[[cases.falls-bad-input.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/records?after=0", corpora = "c7" } }
+expected.replied = { reply = { status = 200, json = '[]' } }
+[cases.falls-peer-down]
+kind = "falls"
+covers = ["servesOnlyWhenReady", "syncStateMoves", "stateCall", "callGuard"]
+
+[[cases.falls-peer-down.steps]]
+action.startHub = { start = { hub = "b", corpora = "c7", port = 51401, peerPort = 51400 } }
+expected = "done"
+
+[[cases.falls-peer-down.steps]]
+action.waitState = { hub = "b", state = "syncing" }
+expected = "done"
+
+[[cases.falls-peer-down.steps]]
+action.call = { hub = "b", request = { method = "GET", path = "/records/notes", corpora = "c7" } }
+expected.replied = { reply = { status = 503 } }
+
+[[cases.falls-peer-down.steps]]
+action.call = { hub = "b", request = { method = "PUT", path = "/records/notes", corpora = "c7", text = "hi" } }
+expected.replied = { reply = { status = 503 } }
+
+[[cases.falls-peer-down.steps]]
+action.call = { hub = "b", request = { method = "GET", path = "/state", corpora = "c7" } }
+expected.replied = { reply = { status = 200, json = '{"state":"syncing"}' } }
+[cases.falls-restart-keeps-data]
+kind = "falls"
+covers = ["recordsAppendOnly", "getRecordCall", "getFileCall"]
+
+[[cases.falls-restart-keeps-data.steps]]
+action.startHub = { start = { hub = "a", corpora = "c7", port = 51400 } }
+expected = "done"
+
+[[cases.falls-restart-keeps-data.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/records/notes", corpora = "c7", text = "hi" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":1,"key":"notes","kind":"put","body":"hi","fileName":null}' } }
+
+[[cases.falls-restart-keeps-data.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/files/report", corpora = "c7", size = 1024 } }
+expected.replied = { reply = { status = 200, json = '{"sequence":2,"key":"report","kind":"put","body":"","fileName":"report"}' } }
+
+[[cases.falls-restart-keeps-data.steps]]
+action.stopHub = { hub = "a" }
+expected = "done"
+
+[[cases.falls-restart-keeps-data.steps]]
+action.startHub = { start = { hub = "a", corpora = "c7", port = 51400 } }
+expected = "done"
+
+[[cases.falls-restart-keeps-data.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/records/notes", corpora = "c7" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":1,"key":"notes","kind":"put","body":"hi","fileName":null}' } }
+
+[[cases.falls-restart-keeps-data.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/files/report", corpora = "c7" } }
+expected.replied = { reply = { status = 200, size = 1024 } }
+
+[[cases.falls-restart-keeps-data.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/records/todo", corpora = "c7", text = "x" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":3,"key":"todo","kind":"put","body":"x","fileName":null}' } }
+# IO
+# the runner starts the registry mock and the hubs · hub a listens on 51400 and hub b on 51401

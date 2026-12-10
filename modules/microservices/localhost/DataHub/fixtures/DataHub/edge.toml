@@ -1,0 +1,67 @@
+# Pure code
+# each step is one step 3 FixtureStep · action is a TestAction · expected is an Expectation
+# json replies are compared after parsing · size checks a body of that many fill bytes
+
+[cases.edge-other-corpora]
+kind = "edge"
+covers = ["ownCorporaOnly", "callGuard", "errorStatus"]
+
+[[cases.edge-other-corpora.steps]]
+action.startHub = { start = { hub = "a", corpora = "c7", port = 51400 } }
+expected = "done"
+
+[[cases.edge-other-corpora.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/records/notes", corpora = "c8", text = "hi" } }
+expected.replied = { reply = { status = 403 } }
+
+[[cases.edge-other-corpora.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/records/notes" } }
+expected.replied = { reply = { status = 403 } }
+
+[[cases.edge-other-corpora.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/state", corpora = "c8" } }
+expected.replied = { reply = { status = 403 } }
+
+[[cases.edge-other-corpora.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/records?after=0", corpora = "c7" } }
+expected.replied = { reply = { status = 200, json = '[]' } }
+[cases.edge-peer-other-corpora]
+kind = "edge"
+covers = ["syncCatchesUp", "ownCorporaOnly"]
+
+[[cases.edge-peer-other-corpora.steps]]
+action.startHub = { start = { hub = "a", corpora = "c8", port = 51400 } }
+expected = "done"
+
+[[cases.edge-peer-other-corpora.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/records/notes", corpora = "c8", text = "hi" } }
+expected.replied = { reply = { status = 200 } }
+
+[[cases.edge-peer-other-corpora.steps]]
+action.startHub = { start = { hub = "b", corpora = "c7", port = 51401, peerPort = 51400 } }
+expected = "done"
+
+[[cases.edge-peer-other-corpora.steps]]
+action.waitState = { hub = "b", state = "ready" }
+expected = "refused"
+
+[[cases.edge-peer-other-corpora.steps]]
+action.call = { hub = "b", request = { method = "GET", path = "/records/notes", corpora = "c7" } }
+expected.replied = { reply = { status = 503 } }
+[cases.edge-start-and-network]
+kind = "edge"
+covers = ["startArguments", "validLabel", "loopbackOnly"]
+
+[[cases.edge-start-and-network.steps]]
+action.startHub = { start = { hub = "a", corpora = "C7", port = 51400 } }
+expected = "exited"
+
+[[cases.edge-start-and-network.steps]]
+action.startHub = { start = { hub = "b", corpora = "c7", port = 51401 } }
+expected = "done"
+
+[[cases.edge-start-and-network.steps]]
+action.connectFromNetwork = { hub = "b" }
+expected = "refused"
+# IO
+# the runner starts the registry mock and the hubs · hub a listens on 51400 and hub b on 51401

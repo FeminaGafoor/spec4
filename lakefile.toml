@@ -1,5 +1,5 @@
 name = "spec4"
-defaultTargets = ["TestEnv", "LhRegistry", "lh-registry-verify"]
+defaultTargets = ["TestEnv", "LhRegistry", "lh-registry-verify", "DataHub", "datahub-verify"]
 testDriver = "testEnvCheck"
 
 [[lean_lib]]
@@ -12,6 +12,18 @@ roots = ["«LhRegistry.spec»", "«LhRegistry.contract»", "«LhRegistry.test»"
 name = "lh-registry-verify"
 srcDir = "modules/microservices/localhost/LhRegistry"
 root = "«LhRegistry.test»"
+supportInterpreter = true
+
+[[lean_lib]]
+name = "DataHub"
+srcDir = "modules/microservices/localhost/DataHub"
+roots = ["«DataHub.spec»", "«DataHub.contract»", "«DataHub.test»"]
+
+# step 5 verification runner · main lives in the step 3 test file
+[[lean_exe]]
+name = "datahub-verify"
+srcDir = "modules/microservices/localhost/DataHub"
+root = "«DataHub.test»"
 supportInterpreter = true
 
 [[require]]
