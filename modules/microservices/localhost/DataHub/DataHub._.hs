@@ -5,7 +5,7 @@
 
 module DataHub
   ( Port, mkPort, RawPort (..), Label, mkLabel, RawLabel (..), CorporaId, ServiceName, RecordKey, FileName
-  , IpAddress (..), PeerAddress (..), FolderPath (..), HeaderName, HttpMethod, StatusCode
+  , IpAddress (..), HostName (..), PeerAddress (..), FolderPath (..), HeaderName, HttpMethod, StatusCode
   , UrlPath (..), Length, ByteCount, Sequence, Msec, RawAfter (..), PageLimit, mkPageLimit
   , RecordBody (..), RawBody (..), mkRecordBody, FileBytes, mkFileBytes
   , RecordKind (..), Record (..), HubState (..), HubStateVar, HubError (..), HubRoute (..)
@@ -19,7 +19,6 @@ module DataHub
 import Control.Concurrent.STM (TVar)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Lazy as Lazy
-import qualified LhRegistry
 import Data.Text (Text)
 import Data.Word (Word16)
 import Network.HTTP.Types (Method, Status)
@@ -51,6 +50,8 @@ type RecordKey = Label
 type FileName = Label
 
 newtype IpAddress = IpAddress Text deriving (Eq, Show)
+
+newtype HostName = HostName Text deriving (Eq, Show)
 
 -- host:port of the peer hub
 newtype PeerAddress = PeerAddress Text deriving (Eq, Show)
@@ -113,13 +114,14 @@ data DataHubConfig = DataHubConfig
 -- settings supplied by the implementation
 newtype DataHubSettings = DataHubSettings { maxPageRecords :: PageLimit }
 
--- constants pinned by steps 1 and 2 · registry constants come from LhRegistry
+-- constants pinned by steps 1 and 2 · registry host and path pinned by the LhRegistry spec and contract
 data DataHubConstants = DataHubConstants
   { serviceName :: ServiceName, loopbackAddress :: IpAddress, maxLabelLength :: Length, maxFileBytes :: ByteCount
   , maxRetryDelay :: Msec, firstRetryDelay :: Msec
-  , recordsPath :: UrlPath, filesPath :: UrlPath, statePath :: UrlPath, corporaHeader :: HeaderName }
+  , recordsPath :: UrlPath, filesPath :: UrlPath, statePath :: UrlPath, corporaHeader :: HeaderName
+  , registryHost :: HostName, registrationsPath :: UrlPath }
 
--- datahub 127.0.0.1 63 10485760 60000 1000 /records /files /state X-Sapi4-Corpora
+-- datahub 127.0.0.1 63 10485760 60000 1000 /records /files /state X-Sapi4-Corpora registry.sapi4.localhost /registrations
 dataHubConstants :: DataHubConstants
 
 -- ValidLabel as runtime validation · raw text stays distinct from Label
@@ -182,8 +184,8 @@ encodeState :: HubState -> Lazy.ByteString
 -- peer page validated into records · Nothing on any invalid field
 decodePage :: Lazy.ByteString -> Maybe [Record]
 
--- RegistrationCall: LhRegistry registrationsPath/{corporaId}/datahub at LhRegistry registryHost
-registrationPath :: CorporaId -> LhRegistry.UrlPath
+-- RegistrationCall: registrationsPath/{corporaId}/datahub at the registry host
+registrationPath :: CorporaId -> UrlPath
 
 -- {"port": n}
 encodeRegistration :: Port -> Lazy.ByteString
