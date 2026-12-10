@@ -5,11 +5,11 @@ namespace DataHub
 open Classical
 
 /-
-<?why>each corpora keeps its records and files apart from every other corpora
-<?what>append only record log plus latest file store for one corpora with sync between machines
-<?how>one process per corpora listens on loopback registers at lhregistry and fills from a peer before serving
+<?why>keep each corpora data apart from every other corpora
+<?what>append only records and latest files for one corpora synced between machines
+<?how>one loopback process per corpora registers at lhregistry and fills from a peer before serving
 kind microservice one per corpora per machine
-boundary loopback http through lhregistry only
+boundary localhost HTTP through lhregistry
 -/
 
 /- Pure code -/
@@ -32,6 +32,10 @@ abbrev PeerAddress := String
 
 abbrev HeaderName := String
 
+abbrev UrlPath := String
+
+abbrev HttpMethod := String
+
 abbrev StatusCode := Nat
 
 abbrev Length := Nat
@@ -47,17 +51,21 @@ abbrev FileBytes := ByteArray
 structure DataHubConfig where
   corporaId : CorporaId
   serviceName : {value : ServiceName // value = "datahub"}
-  minPort : {value : Port // value = 1024}
   loopbackAddress : {value : IpAddress // value = "127.0.0.1"}
   maxLabelLength : {value : Length // value = 63}
   maxFileBytes : {value : ByteCount // value = 10485760}
-  corporaHeader : {value : HeaderName // value = "X-Sapi4-Corpora"}
   syncPeer : Option PeerAddress
+
+structure DataHubContractConfig where
+  recordsPath : {value : UrlPath // value = "/records"}
+  filesPath : {value : UrlPath // value = "/files"}
+  statePath : {value : UrlPath // value = "/state"}
+  corporaHeader : {value : HeaderName // value = "X-Sapi4-Corpora"}
+  maxPageRecords : {value : Length // 0 < value}
 
 inductive RecordKind where
   | put
   | tombstone
-deriving DecidableEq
 
 structure Record where
   sequence : Sequence
@@ -74,7 +82,6 @@ inductive HubState where
   | empty
   | syncing
   | ready
-deriving DecidableEq
 
 structure HubStores where
   records : RecordLog
@@ -87,7 +94,20 @@ inductive HubError where
   | notFound
   | tooLarge
   | notReady
-deriving DecidableEq
+
+structure HubRequest where
+  method : HttpMethod
+  path : UrlPath
+  requestCorpora : Option CorporaId
+  afterQuery : Option Sequence
+  body : Option FileBytes
+
+structure HubResponse where
+  status : StatusCode
+  record : Option Record
+  page : RecordLog
+  file : Option FileBytes
+  state : Option HubState
 
 /-<proposition>a label is lowercase letters digits and inner hyphens within the length limit-/
 def ValidLabel (config : DataHubConfig) (label : Label) : Prop :=
@@ -96,14 +116,14 @@ def ValidLabel (config : DataHubConfig) (label : Label) : Prop :=
   let hyphensInside : Prop := label.front ≠ '-' ∧ label.back ≠ '-'
   lengthAllowed ∧ charactersAllowed ∧ hyphensInside
 
-/-<proposition>a new record goes at the end with the next sequence and earlier records stay unchanged-/
+/-<proposition>a new record is appended with the next sequence-/
 def RecordsAppendOnly (logBefore logAfter : RecordLog) (newRecord : Record) : Prop :=
   let nextSequence : Sequence := logBefore.length + 1
   let sequenceNext : Prop := newRecord.sequence = nextSequence
   let appendedAtEnd : Prop := logAfter = logBefore ++ [newRecord]
   sequenceNext ∧ appendedAtEnd
 
-/-<proposition>a read returns the last record for its key and a tombstone or missing key is not found-/
+/-<proposition>a read returns the last record for its key unless missing or a tombstone-/
 def LatestRecordWins (log : RecordLog) (key : RecordKey) (result : Except HubError Record) : Prop :=
   let recordsForKey : RecordLog := log.filter (fun record => record.key == key)
   match recordsForKey.getLast? with
@@ -115,17 +135,15 @@ def LatestRecordWins (log : RecordLog) (key : RecordKey) (result : Except HubErr
 /-<proposition>a valid record write appends one put record otherwise nothing changes-/
 def RecordWrite (config : DataHubConfig) (logBefore logAfter : RecordLog)
     (newRecord : Record) (accepted : Bool) : Prop :=
-  let keyValid : Prop := ValidLabel config newRecord.key
-  let isPut : Prop := newRecord.kind = .put
-  let appended : Prop := RecordsAppendOnly logBefore logAfter newRecord ∧ accepted
+  let appended : Prop := newRecord.kind = .put ∧ RecordsAppendOnly logBefore logAfter newRecord ∧ accepted
   let unchanged : Prop := logAfter = logBefore ∧ ¬ accepted
-  if keyValid ∧ isPut then appended else unchanged
+  if ValidLabel config newRecord.key then appended else unchanged
 
-/-<proposition>a file write stores the file and appends its record together or changes nothing-/
+/-<proposition>a file and its record share one key and are written together or nothing changes-/
 def FileWriteWithRecord (config : DataHubConfig) (storesBefore storesAfter : HubStores)
-    (newRecord : Record) (fileName : FileName) (fileBytes : FileBytes) (accepted : Bool) : Prop :=
+    (newRecord : Record) (fileBytes : FileBytes) (accepted : Bool) : Prop :=
+  let fileName : FileName := newRecord.key
   let sizeAllowed : Prop := fileBytes.size ≤ config.maxFileBytes.val
-  let namesValid : Prop := ValidLabel config newRecord.key ∧ ValidLabel config fileName
   let recordPointsToFile : Prop := newRecord.kind = .put ∧ newRecord.fileName = some fileName
   let recordAppended : Prop := RecordsAppendOnly storesBefore.records storesAfter.records newRecord
   let fileStored : Prop := storesAfter.files fileName = some fileBytes
@@ -133,20 +151,20 @@ def FileWriteWithRecord (config : DataHubConfig) (storesBefore storesAfter : Hub
     ∀ otherName, otherName ≠ fileName → storesAfter.files otherName = storesBefore.files otherName
   let bothWritten : Prop := recordPointsToFile ∧ recordAppended ∧ fileStored ∧ otherFilesKept ∧ accepted
   let unchanged : Prop := storesAfter = storesBefore ∧ ¬ accepted
-  if sizeAllowed ∧ namesValid then bothWritten else unchanged
+  if sizeAllowed ∧ ValidLabel config fileName then bothWritten else unchanged
 
 /-<proposition>deleting a live key appends a tombstone and erases its file otherwise nothing changes-/
-def DeleteWritesTombstone (storesBefore storesAfter : HubStores) (key : RecordKey)
+def DeleteWritesTombstone (storesBefore storesAfter : HubStores) (latestRecord : Except HubError Record)
     (tombstone : Record) (accepted : Bool) : Prop :=
-  let keyLive : Prop := ∃ record, LatestRecordWins storesBefore.records key (.ok record)
-  let tombstoneShape : Prop := tombstone.key = key ∧ tombstone.kind = .tombstone
   let tombstoneAppended : Prop := RecordsAppendOnly storesBefore.records storesAfter.records tombstone
-  let fileErased : Prop :=
-    ∀ record fileName, LatestRecordWins storesBefore.records key (.ok record) →
-      record.fileName = some fileName → storesAfter.files fileName = none
-  let deleted : Prop := tombstoneShape ∧ tombstoneAppended ∧ fileErased ∧ accepted
+  let fileErased : Prop := ∀ fileName, tombstone.fileName = some fileName → storesAfter.files fileName = none
   let unchanged : Prop := storesAfter = storesBefore ∧ ¬ accepted
-  if keyLive then deleted else unchanged
+  match latestRecord with
+  | .ok liveRecord =>
+    let tombstoneShape : Prop :=
+      tombstone.key = liveRecord.key ∧ tombstone.kind = .tombstone ∧ tombstone.fileName = liveRecord.fileName
+    tombstoneShape ∧ tombstoneAppended ∧ fileErased ∧ accepted
+  | .error _ => unchanged
 
 /-<proposition>the hub moves from empty to syncing to ready and skips syncing only without a peer-/
 def SyncStateMoves (config : DataHubConfig) (stateBefore stateAfter : HubState) : Prop :=
@@ -157,30 +175,28 @@ def SyncStateMoves (config : DataHubConfig) (stateBefore stateAfter : HubState) 
   let stays : Prop := stateAfter = stateBefore
   startsSync ∨ finishesSync ∨ readyWithoutPeer ∨ stays
 
-/-<proposition>sync resumes after local records and ends with the same records and files as the peer-/
+/-<proposition>sync resumes after local records and ends equal to the peer-/
 def SyncCatchesUp (config : DataHubConfig) (peerCorpora : CorporaId)
     (peerStores storesBeforeSync storesAfterSync : HubStores) : Prop :=
-  /-<!security-check>sync pulls only from a peer of the same corpora so no other corpora data arrives-/
+  /-<!security-check>no other corpora data can arrive through sync-/
   let samePeerCorpora : Prop := peerCorpora = config.corporaId
   let resumedFromPrefix : Prop := ∃ missingRecords, peerStores.records = storesBeforeSync.records ++ missingRecords
   let sameRecords : Prop := storesAfterSync.records = peerStores.records
-  let sameFiles : Prop := ∀ fileName, storesAfterSync.files fileName = peerStores.files fileName
+  let sameFiles : Prop := storesAfterSync.files = peerStores.files
   let nowReady : Prop := storesAfterSync.state = .ready
   samePeerCorpora ∧ resumedFromPrefix ∧ (nowReady → sameRecords ∧ sameFiles)
 
-/-<proposition>reads writes and deletes answer not ready until the hub is ready-/
+/-<proposition>calls answer not ready until the hub is ready-/
 def ServesOnlyWhenReady (state : HubState) (result : Except HubError Unit) : Prop :=
   state ≠ .ready → result = .error .notReady
 
-/-<proposition>the hub serves only on loopback at an allowed port-/
-def LoopbackOnly (config : DataHubConfig) (boundAddress : IpAddress) (boundPort : Port)
-    (started : Bool) : Prop :=
+/-<proposition>the hub serves only on loopback-/
+def LoopbackOnly (config : DataHubConfig) (boundAddress : IpAddress) (started : Bool) : Prop :=
   /-<!security-check>listens only on loopback so other machines cannot reach the hub-/
   let listensLocally : Prop := boundAddress = config.loopbackAddress.val
-  let portAllowed : Prop := config.minPort.val ≤ boundPort
-  started → listensLocally ∧ portAllowed
+  started → listensLocally
 
-/-<proposition>requests routed for another corpora are refused before any store changes-/
+/-<proposition>requests for another corpora are refused and change nothing-/
 def OwnCorporaOnly (config : DataHubConfig) (requestCorpora : Option CorporaId)
     (storesBefore storesAfter : HubStores) (result : Except HubError Unit) : Prop :=
   /-<!security-check>a request for another corpora cannot read or change this corpora-/
@@ -188,7 +204,7 @@ def OwnCorporaOnly (config : DataHubConfig) (requestCorpora : Option CorporaId)
   let refused : Prop := result = .error .wrongCorpora ∧ storesAfter = storesBefore
   ¬ ownCorpora → refused
 
-/-<proposition>the hub registers its own corpora service and bound port only after it listens-/
+/-<proposition>the hub registers its own route and bound port only after it listens-/
 def RegistersAfterListening (config : DataHubConfig) (registeredCorpora : CorporaId)
     (registeredService : ServiceName) (registeredPort boundPort : Port) (listening registered : Bool) : Prop :=
   let sameRoute : Prop := registeredCorpora = config.corporaId ∧ registeredService = config.serviceName.val
@@ -206,13 +222,11 @@ def ErrorStatus (error : HubError) (status : StatusCode) : Prop :=
 
 /- IO -/
 
-structure DataHubStoresIO where
+structure DataHubIO where
   loadStores : IO HubStores
   appendRecord : Record → IO Unit
   writeFileWithRecord : FileName → FileBytes → Record → IO Unit
   eraseFileWithTombstone : FileName → Record → IO Unit
-
-structure DataHubNetworkIO where
   bindLoopback : IpAddress → Port → IO Bool
   registerRoute : CorporaId → ServiceName → Port → IO Bool
   pullFromPeer : PeerAddress → Sequence → IO HubStores
