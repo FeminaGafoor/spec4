@@ -51,6 +51,9 @@ inductive Requirement where
   | getFileCall
   | syncPageCall
   | stateCall
+  | registrationCall
+  | otherCall
+  | startFailures
 
 structure HubStart where
   hub : HubName
@@ -70,6 +73,8 @@ inductive TestAction where
   | stopHub (hub : HubName)
   | call (hub : HubName) (request : HubCall)
   | waitState (hub : HubName) (state : StateName)
+  | waitReadyAfterRetry (hub : HubName)
+  | stopRegistry
   | readRegistrations
   | connectFromNetwork (hub : HubName)
 
@@ -120,29 +125,33 @@ def namedCases : List NamedCase := [
   /-<user>a new machine syncs records and files from a peer then serves them-/
   ⟨"user-sync-new-machine", .user, [.startArguments, .syncStateMoves, .syncCatchesUp, .syncPageCall, .stateCall]⟩,
   /-<user>a started hub registers its route at the registry-/
-  ⟨"user-registers", .user, [.registersAfterListening, .startArguments]⟩,
+  ⟨"user-registers", .user, [.registersAfterListening, .startArguments, .registrationCall]⟩,
   /-<falls>bad keys big files and missing deletes fail without changing the store-/
-  ⟨"falls-bad-input", .falls, [.validLabel, .errorStatus, .putRecordCall, .putFileCall, .deleteRecordCall]⟩,
-  /-<falls>a hub whose peer is down stays syncing and answers not ready-/
-  ⟨"falls-peer-down", .falls, [.servesOnlyWhenReady, .syncStateMoves, .stateCall, .callGuard]⟩,
+  ⟨"falls-bad-input", .falls, [.validLabel, .errorStatus, .putRecordCall, .putFileCall, .deleteRecordCall,
+    .syncPageCall]⟩,
+  /-<falls>a hub whose peer is down stays syncing and answers not ready until the peer returns-/
+  ⟨"falls-peer-down", .falls, [.servesOnlyWhenReady, .syncStateMoves, .stateCall, .callGuard, .startFailures]⟩,
   /-<falls>records and files survive a hub restart-/
   ⟨"falls-restart-keeps-data", .falls, [.recordsAppendOnly, .getRecordCall, .getFileCall]⟩,
-  /-<edge>calls for another corpora or without the corpora header are refused-/
-  ⟨"edge-other-corpora", .edge, [.ownCorporaOnly, .callGuard, .errorStatus]⟩,
+  /-<edge>calls for another corpora or without the corpora header are refused and calls outside the contract are not found-/
+  ⟨"edge-other-corpora", .edge, [.ownCorporaOnly, .callGuard, .errorStatus, .otherCall]⟩,
   /-<edge>a hub never becomes ready from a peer of another corpora-/
   ⟨"edge-peer-other-corpora", .edge, [.syncCatchesUp, .ownCorporaOnly]⟩,
-  /-<edge>a bad corpora id stops startup and the network cannot reach a hub-/
-  ⟨"edge-start-and-network", .edge, [.startArguments, .validLabel, .loopbackOnly]⟩]
+  /-<edge>a bad corpora id or a refused registration stops startup and the network cannot reach a hub-/
+  ⟨"edge-start-and-network", .edge, [.startArguments, .validLabel, .loopbackOnly, .startFailures]⟩]
 
 structure DataHubTestConfig where
   hubStartMs : Msec
   portReleaseMs : Msec
   stateWaitMs : Msec
   registryWaitMs : Msec
+  peerReturnWaitMs : Msec
   stepTimeoutMs : Msec
   registryPort : Port
   fillByte : UInt8
   corporaHeader : HeaderName
+  registryHost : String
+  readyState : StateName
   lanAddressName : HubName
   workFolder : String
   echoCommand : String
@@ -151,7 +160,8 @@ structure DataHubTestConfig where
 
 def dataHubTestConfig : DataHubTestConfig :=
   { hubStartMs := 10000, portReleaseMs := 5000, stateWaitMs := 10000, registryWaitMs := 5000,
-    stepTimeoutMs := 60000, registryPort := 51399, fillByte := 97, corporaHeader := "X-Sapi4-Corpora",
+    peerReturnWaitMs := 65000, stepTimeoutMs := 90000, registryPort := 51399, fillByte := 97,
+    corporaHeader := "X-Sapi4-Corpora", registryHost := "registry.sapi4.localhost", readyState := "ready",
     lanAddressName := "lan_ipv4", workFolder := "/tmp/datahub-verify", echoCommand := "echo",
     fixturesDir := "modules/microservices/localhost/DataHub/fixtures/DataHub",
     fixtureFiles := ["user.toml", "falls.toml", "edge.toml"] }
@@ -165,7 +175,7 @@ def allRequirements : List Requirement :=
   [.validLabel, .recordsAppendOnly, .latestRecordWins, .recordWrite, .fileWriteWithRecord, .deleteWritesTombstone,
    .syncStateMoves, .syncCatchesUp, .servesOnlyWhenReady, .loopbackOnly, .ownCorporaOnly, .registersAfterListening,
    .errorStatus, .startArguments, .callGuard, .putRecordCall, .getRecordCall, .deleteRecordCall, .putFileCall,
-   .getFileCall, .syncPageCall, .stateCall]
+   .getFileCall, .syncPageCall, .stateCall, .registrationCall, .otherCall, .startFailures]
 
 theorem allRequirements_complete (requirement : Requirement) : requirement ∈ allRequirements := by
   cases requirement <;> simp [allRequirements]
@@ -197,12 +207,15 @@ inductive CaseVerdict where
 
 abbrev CaseVerdicts := List (CaseId × CaseVerdict)
 
-def registrationPathOf (line : String) : Option UrlPath := do
+def registrationPathOf (config : DataHubTestConfig) (line : String) : Option UrlPath := do
   let json ← (Lean.Json.parse line).toOption
   let event ← (json.getObjValAs? String "event").toOption
   let method ← (json.getObjValAs? String "method").toOption
   let path ← (json.getObjValAs? String "path").toOption
-  if event == "request" && method == "PUT" then some path else none
+  let pairs ← (json.getObjValAs? (Array (Array String)) "headers").toOption
+  let hostPair := pairs.find? (fun pair => pair.size == 2 && pair[0]!.toLower == "host")
+  let host : String := (hostPair.map (fun pair => pair[1]!)).getD ""
+  if event == "request" && method == "PUT" && host.startsWith config.registryHost then some path else none
 
 def replyObservation (config : DataHubTestConfig) (status : StatusCode) (body : ByteArray) : Observation :=
   let filled : Bool := body.toList.all (fun byte => byte == config.fillByte)
@@ -245,7 +258,7 @@ def findHub (runner : RunnerState) (hub : HubName) : IO RunningHub := do
   pure running
 
 def recordRegistry (runner : RunnerState) (line : String) : IO Unit :=
-  match registrationPathOf line with
+  match registrationPathOf runner.config line with
   | some path => runner.registrations.modify (fun paths => paths ++ [path])
   | none => pure ()
 
@@ -266,6 +279,8 @@ def startHub (runner : RunnerState) (start : HubStart) : IO Observation := do
   let listening := TestEnv.canConnect (TestEnv.loopbackAt start.port)
   let settled : IO Bool := do pure ((← child.tryWait).isSome || (← listening))
   discard <| TestEnv.waitFor config.hubStartMs settled
+  let registryDown := (← runner.registry.get).isNone
+  if registryDown then discard <| TestEnv.waitFor config.hubStartMs (do pure (← child.tryWait).isSome)
   match ← child.tryWait with
   | some exitCode => pure (if exitCode != 0 then .exited else .refused)
   | none =>
@@ -294,7 +309,7 @@ def callHub (runner : RunnerState) (hub : HubName) (request : HubCall) : IO Obse
   conn.close
   pure (replyObservation runner.config (TestEnv.statusOf head) reply)
 
-def waitState (runner : RunnerState) (hub : HubName) (state : StateName) : IO Observation := do
+def waitState (runner : RunnerState) (hub : HubName) (state : StateName) (withinMs : Msec) : IO Observation := do
   let running ← findHub runner hub
   let stateCall : HubCall := { method := "GET", path := "/state", corpora := some running.corpora, text := none, size := none }
   let expected := canonicalJson s!"\{\"state\":\"{state}\"}"
@@ -302,7 +317,13 @@ def waitState (runner : RunnerState) (hub : HubName) (state : StateName) : IO Ob
     match ← (try some <$> callHub runner hub stateCall catch _ => pure none) with
     | some (.replied 200 json _ _) => pure (json == expected)
     | _ => pure false
-  pure (if ← TestEnv.waitFor runner.config.stateWaitMs reached then .done else .refused)
+  pure (if ← TestEnv.waitFor withinMs reached then .done else .refused)
+
+def stopRegistry (runner : RunnerState) : IO Observation := do
+  if let some registry ← runner.registry.get then TestEnv.stopCaptured registry
+  runner.registry.set none
+  let portReleased : IO Bool := not <$> TestEnv.canConnect (TestEnv.loopbackAt runner.config.registryPort)
+  pure (if ← TestEnv.waitFor runner.config.portReleaseMs portReleased then .done else .refused)
 
 def readRegistrations (runner : RunnerState) : IO Observation := do
   let registered : IO Bool := do pure !(← runner.registrations.get).isEmpty
@@ -330,7 +351,9 @@ def runAction (runner : RunnerState) (loaded : LoadedStep) : IO StepOutcome :=
   | .startHub start => .observed <$> startHub runner start
   | .stopHub hub => .observed <$> stopHub runner hub
   | .call hub request => .observed <$> callHub runner hub request
-  | .waitState hub state => .observed <$> waitState runner hub state
+  | .waitState hub state => .observed <$> waitState runner hub state runner.config.stateWaitMs
+  | .waitReadyAfterRetry hub => .observed <$> waitState runner hub runner.config.readyState runner.config.peerReturnWaitMs
+  | .stopRegistry => .observed <$> stopRegistry runner
   | .readRegistrations => .observed <$> readRegistrations runner
   | .connectFromNetwork hub => connectFromNetwork runner hub
 

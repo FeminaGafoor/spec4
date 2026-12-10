@@ -4,7 +4,7 @@
 
 [cases.edge-other-corpora]
 kind = "edge"
-covers = ["ownCorporaOnly", "callGuard", "errorStatus"]
+covers = ["ownCorporaOnly", "callGuard", "errorStatus", "otherCall"]
 
 [[cases.edge-other-corpora.steps]]
 action.startHub = { start = { hub = "a", corpora = "c7", port = 51400 } }
@@ -25,6 +25,14 @@ expected.replied = { reply = { status = 403 } }
 [[cases.edge-other-corpora.steps]]
 action.call = { hub = "a", request = { method = "GET", path = "/records?after=0", corpora = "c7" } }
 expected.replied = { reply = { status = 200, json = '[]' } }
+
+[[cases.edge-other-corpora.steps]]
+action.call = { hub = "a", request = { method = "POST", path = "/records/notes", corpora = "c7", text = "hi" } }
+expected.replied = { reply = { status = 404 } }
+
+[[cases.edge-other-corpora.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/records?after=abc", corpora = "c7" } }
+expected.replied = { reply = { status = 404 } }
 [cases.edge-peer-other-corpora]
 kind = "edge"
 covers = ["syncCatchesUp", "ownCorporaOnly"]
@@ -50,7 +58,7 @@ action.call = { hub = "b", request = { method = "GET", path = "/records/notes", 
 expected.replied = { reply = { status = 503 } }
 [cases.edge-start-and-network]
 kind = "edge"
-covers = ["startArguments", "validLabel", "loopbackOnly"]
+covers = ["startArguments", "validLabel", "loopbackOnly", "startFailures"]
 
 [[cases.edge-start-and-network.steps]]
 action.startHub = { start = { hub = "a", corpora = "C7", port = 51400 } }
@@ -63,5 +71,13 @@ expected = "done"
 [[cases.edge-start-and-network.steps]]
 action.connectFromNetwork = { hub = "b" }
 expected = "refused"
+
+[[cases.edge-start-and-network.steps]]
+action = "stopRegistry"
+expected = "done"
+
+[[cases.edge-start-and-network.steps]]
+action.startHub = { start = { hub = "a", corpora = "c7", port = 51400 } }
+expected = "exited"
 # IO
 # the runner starts the registry mock and the hubs · hub a listens on 51400 and hub b on 51401

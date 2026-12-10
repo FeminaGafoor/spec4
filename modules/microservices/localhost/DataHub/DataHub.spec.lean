@@ -63,8 +63,8 @@ structure DataHubConfig where
   maxLabelLength : {value : Length // value = 63}
   maxFileBytes : {value : ByteCount // value = 10485760}
   syncPeer : Option PeerAddress
-  maxRetryDelayMs : {value : Msec // 0 < value}
-  firstRetryDelayMs : {value : Msec // 0 < value ∧ value ≤ maxRetryDelayMs.val}
+  maxRetryDelayMs : {value : Msec // value = 60000}
+  firstRetryDelayMs : {value : Msec // value = 1000}
 
 structure DataHubContractConfig where
   recordsPath : {value : UrlPath // value = "/records"}

@@ -49,6 +49,18 @@ expected.replied = { reply = { status = 404 } }
 [[cases.user-write-read-delete.steps]]
 action.call = { hub = "a", request = { method = "GET", path = "/records?after=0", corpora = "c7" } }
 expected.replied = { reply = { status = 200, json = '[{"sequence":1,"key":"notes","kind":"put","body":"hi","fileName":null},{"sequence":2,"key":"notes","kind":"put","body":"hello","fileName":null},{"sequence":3,"key":"report","kind":"put","body":"","fileName":"report"},{"sequence":4,"key":"report","kind":"tombstone","body":"","fileName":"report"}]' } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/files/memo", corpora = "c7", size = 16 } }
+expected.replied = { reply = { status = 200, json = '{"sequence":5,"key":"memo","kind":"put","body":"","fileName":"memo"}' } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/records/memo", corpora = "c7", text = "m" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":6,"key":"memo","kind":"put","body":"m","fileName":null}' } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/files/memo", corpora = "c7" } }
+expected.replied = { reply = { status = 404 } }
 [cases.user-sync-new-machine]
 kind = "user"
 covers = ["startArguments", "syncStateMoves", "syncCatchesUp", "syncPageCall", "stateCall"]
@@ -90,7 +102,7 @@ action.call = { hub = "b", request = { method = "GET", path = "/state", corpora 
 expected.replied = { reply = { status = 200, json = '{"state":"ready"}' } }
 [cases.user-registers]
 kind = "user"
-covers = ["registersAfterListening", "startArguments"]
+covers = ["registersAfterListening", "startArguments", "registrationCall"]
 
 [[cases.user-registers.steps]]
 action.startHub = { start = { hub = "a", corpora = "c7", port = 51400 } }
