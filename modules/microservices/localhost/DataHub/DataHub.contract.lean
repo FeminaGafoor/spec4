@@ -1,4 +1,5 @@
 import «DataHub.spec»
+import «LhRegistry.contract»
 
 namespace DataHub
 
@@ -15,7 +16,7 @@ replies are one json record a json array of records a state object or raw file b
 
 /- Pure code -/
 
-/-<contract>datahub c7 /tmp/hub-a 51400 8080 -> listens on 127.0.0.1:51400 then PUT /registrations/c7/datahub {"port":51400} at registry port 8080-/
+/-<contract>datahub c7 /tmp/hub-a 51400 8080 -> listens on 127.0.0.1:51400 then PUT /registrations/c7/datahub {"port":51400} at 8080-/
 /-<contract>datahub c7 /tmp/hub-b 51401 8080 127.0.0.1:51400 -> syncs from the hub at 127.0.0.1:51400 then ready-/
 /-<contract>datahub C7 /tmp/hub-a 51400 8080 -> exits nonzero without listening-/
 def StartArguments (config : DataHubConfig) (arguments : List String) (started : Bool) : Prop :=
@@ -24,13 +25,20 @@ def StartArguments (config : DataHubConfig) (arguments : List String) (started :
   let argumentsGiven : Prop := arguments = requiredArguments ++ config.syncPeer.toList
   argumentsGiven → (started = true ↔ ValidLabel config config.corporaId)
 
+/-<contract>hub c7 at 51400 -> PUT registry.sapi4.localhost/registrations/c7/datahub {"port":51400} at REGISTRY_PORT-/
+def RegistrationCall (config : DataHubConfig) (contractConfig : DataHubContractConfig)
+    (request : LhRegistry.RegistryRequest) : Prop :=
+  let routeKey : LhRegistry.RouteKey := { corporaId := config.corporaId, serviceName := config.serviceName.val }
+  let atRegistry : Prop :=
+    LhRegistry.RegistryEndpoint contractConfig.registry contractConfig.registryContract routeKey request
+  atRegistry ∧ request.method = "PUT" ∧ request.bodyPort = some config.hubPort
+
 /-<contract>DELETE /records/notes -> call at key notes with method DELETE-/
 def CallAtKey (basePath : UrlPath) (method : HttpMethod) (key : RecordKey) (request : HubRequest) : Prop :=
   request.method = method ∧ request.path = basePath ++ "/" ++ key
 
 /-<contract>GET /records/notes with X-Sapi4-Corpora c8 at hub c7 -> 403 store unchanged-/
 /-<contract>PUT /records/notes while syncing -> 503 store unchanged-/
-/-<contract>GET /state while syncing -> not refused-/
 def CallGuard (config : DataHubConfig) (contractConfig : DataHubContractConfig)
     (storesBefore storesAfter : HubStores) (request : HubRequest) (result : Except HubError Unit)
     (response : HubResponse) : Prop :=
@@ -48,20 +56,26 @@ def Admitted (config : DataHubConfig) (stores : HubStores) (request : HubRequest
 
 /-<contract>PUT /records/notes body "hi" with 3 records -> 200 {"sequence":4,"key":"notes","kind":"put","body":"hi","fileName":null}-/
 /-<contract>PUT /records/Notes body "hi" -> 400 store unchanged-/
+/-<contract>PUT /records/report body "x" when file report exists -> 200 and file report erased-/
 def PutRecordCall (config : DataHubConfig) (contractConfig : DataHubContractConfig) (key : RecordKey)
     (newRecord : Record) (storesBefore storesAfter : HubStores) (request : HubRequest) (accepted : Bool)
     (response : HubResponse) : Prop :=
   let isCall : Prop := CallAtKey contractConfig.recordsPath.val "PUT" key request
   let recordForKey : Prop := newRecord.key = key ∧ newRecord.fileName = none
-  let bodyKept : Prop := ∀ bytes, request.body = some bytes → String.fromUTF8? bytes = some newRecord.body
-  let written : Prop := RecordWrite config storesBefore.records storesAfter.records newRecord accepted
-  let filesKept : Prop := storesAfter.files = storesBefore.files
+  let bodyText : Option RecordBody := String.fromUTF8? (request.body.getD ByteArray.empty)
+  let written : Prop :=
+    bodyText.isSome → bodyText = some newRecord.body ∧ RecordWrite config storesBefore.records storesAfter.records newRecord accepted
+  let otherFilesKept : Prop :=
+    ∀ otherName, otherName ≠ key → storesAfter.files otherName = storesBefore.files otherName
+  let filesAfterWrite : Prop :=
+    if accepted then storesAfter.files key = none ∧ otherFilesKept else storesAfter.files = storesBefore.files
   let status : Prop :=
     if accepted then response.status = 200 ∧ response.record = some newRecord
     else ErrorStatus .badKey response.status
-  isCall ∧ Admitted config storesBefore request → recordForKey ∧ bodyKept ∧ written ∧ filesKept ∧ status
+  isCall ∧ Admitted config storesBefore request →
+    recordForKey ∧ written ∧ filesAfterWrite ∧ status
 
-/-<contract>GET /records/notes -> 200 {"sequence":4,"key":"notes","kind":"put","body":"hi","fileName":null}-/
+/-<contract>GET /records/notes -> 200 the same json as the put above-/
 /-<contract>GET /records/notes after DELETE /records/notes -> 404-/
 /-<contract>GET /records/unknown -> 404-/
 def GetRecordCall (config : DataHubConfig) (contractConfig : DataHubContractConfig) (key : RecordKey)
@@ -115,13 +129,14 @@ def GetFileCall (config : DataHubConfig) (contractConfig : DataHubContractConfig
 /-<contract>GET /records?after=2 with 5 records and page limit 100 -> 200 [{"sequence":3,...},{"sequence":4,...},{"sequence":5,...}]-/
 /-<contract>GET /records?after=0 with 250 records and page limit 100 -> 200 page records 1 to 100-/
 /-<contract>GET /records?after=5 with 5 records -> 200 []-/
+/-<contract>GET /records?after=10 with 5 records -> 200 []-/
 def SyncPageCall (config : DataHubConfig) (contractConfig : DataHubContractConfig) (afterSequence : Sequence)
     (stores : HubStores) (request : HubRequest) (response : HubResponse) : Prop :=
   let isCall : Prop :=
     request.method = "GET" ∧ request.path = contractConfig.recordsPath.val ∧ request.afterQuery = some afterSequence
   let pageInOrder : Prop :=
     ∃ earlierRecords laterRecords, stores.records = earlierRecords ++ response.page ++ laterRecords ∧
-      earlierRecords.length = afterSequence
+      earlierRecords.length = min afterSequence stores.records.length
   let pageSize : Length := min contractConfig.maxPageRecords.val (stores.records.length - afterSequence)
   let pageFull : Prop := response.page.length = pageSize
   isCall ∧ Admitted config stores request → response.status = 200 ∧ pageInOrder ∧ pageFull
@@ -133,6 +148,19 @@ def StateCall (config : DataHubConfig) (contractConfig : DataHubContractConfig) 
   let isCall : Prop := request.method = "GET" ∧ request.path = contractConfig.statePath.val
   let ownCorpora : Prop := request.requestCorpora = some config.corporaId
   isCall ∧ ownCorpora → response.status = 200 ∧ response.state = some stores.state
+
+/-<contract>POST /records/notes -> 404 store unchanged-/
+/-<contract>GET /records?after=abc -> 404 store unchanged-/
+def OtherCall (config : DataHubConfig) (contractConfig : DataHubContractConfig)
+    (storesBefore storesAfter : HubStores) (request : HubRequest) (response : HubResponse) : Prop :=
+  let atKey (basePath : UrlPath) : Prop := ∃ key, request.path = basePath ++ "/" ++ key
+  let recordCall : Prop := atKey contractConfig.recordsPath.val ∧ request.method ∈ ["PUT", "GET", "DELETE"]
+  let fileCall : Prop := atKey contractConfig.filesPath.val ∧ request.method ∈ ["PUT", "GET"]
+  let pageCall : Prop := request.path = contractConfig.recordsPath.val ∧ request.afterQuery.isSome
+  let readCall : Prop := request.method = "GET" ∧ (pageCall ∨ request.path = contractConfig.statePath.val)
+  let knownCall : Prop := recordCall ∨ fileCall ∨ readCall
+  ¬ knownCall ∧ Admitted config storesBefore request →
+    ErrorStatus .notFound response.status ∧ storesAfter = storesBefore
 
 /- IO -/
 

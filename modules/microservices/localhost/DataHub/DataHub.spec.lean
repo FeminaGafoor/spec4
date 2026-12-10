@@ -1,4 +1,5 @@
 import Std
+import «LhRegistry.spec»
 
 namespace DataHub
 
@@ -46,6 +47,8 @@ abbrev ByteCount := Nat
 
 abbrev Sequence := Nat
 
+abbrev Msec := Nat
+
 abbrev RecordBody := String
 
 abbrev FileBytes := ByteArray
@@ -60,6 +63,8 @@ structure DataHubConfig where
   maxLabelLength : {value : Length // value = 63}
   maxFileBytes : {value : ByteCount // value = 10485760}
   syncPeer : Option PeerAddress
+  maxRetryDelayMs : {value : Msec // 0 < value}
+  firstRetryDelayMs : {value : Msec // 0 < value ∧ value ≤ maxRetryDelayMs.val}
 
 structure DataHubContractConfig where
   recordsPath : {value : UrlPath // value = "/records"}
@@ -67,6 +72,8 @@ structure DataHubContractConfig where
   statePath : {value : UrlPath // value = "/state"}
   corporaHeader : {value : HeaderName // value = "X-Sapi4-Corpora"}
   maxPageRecords : {value : Length // 0 < value}
+  registry : LhRegistry.LhRegistryConfig
+  registryContract : LhRegistry.LhRegistryContractConfig
 
 inductive RecordKind where
   | put
@@ -149,7 +156,7 @@ def FileWriteWithRecord (config : DataHubConfig) (storesBefore storesAfter : Hub
     (newRecord : Record) (fileBytes : FileBytes) (accepted : Bool) : Prop :=
   let fileName : FileName := newRecord.key
   let sizeAllowed : Prop := fileBytes.size ≤ config.maxFileBytes.val
-  let recordPointsToFile : Prop := newRecord.kind = .put ∧ newRecord.fileName = some fileName
+  let recordPointsToFile : Prop := newRecord.kind = .put ∧ newRecord.fileName = some fileName ∧ newRecord.body = ""
   let recordAppended : Prop := RecordsAppendOnly storesBefore.records storesAfter.records newRecord
   let fileStored : Prop := storesAfter.files fileName = some fileBytes
   let otherFilesKept : Prop :=
@@ -167,7 +174,8 @@ def DeleteWritesTombstone (storesBefore storesAfter : HubStores) (latestRecord :
   match latestRecord with
   | .ok liveRecord =>
     let tombstoneShape : Prop :=
-      tombstone.key = liveRecord.key ∧ tombstone.kind = .tombstone ∧ tombstone.fileName = liveRecord.fileName
+      tombstone.key = liveRecord.key ∧ tombstone.kind = .tombstone ∧ tombstone.fileName = liveRecord.fileName ∧
+        tombstone.body = ""
     tombstoneShape ∧ tombstoneAppended ∧ fileErased ∧ accepted
   | .error _ => unchanged
 
@@ -215,6 +223,17 @@ def RegistersAfterListening (config : DataHubConfig) (registeredCorpora : Corpor
   let sameRoute : Prop := registeredCorpora = config.corporaId ∧ registeredService = config.serviceName.val
   registered → listening ∧ sameRoute ∧ registeredPort = config.hubPort
 
+/-<proposition>a refused registration exits nonzero and a down peer keeps syncing with doubling capped retries until ready-/
+def StartFailures (config : DataHubConfig) (registered exitedNonzero peerReached retryPending : Bool)
+    (state : HubState) (retryDelaysMs : List Msec) : Prop :=
+  let maxDelayMs : Msec := config.maxRetryDelayMs.val
+  let registrationStops : Prop := registered = false → exitedNonzero = true
+  let peerKeepsSyncing : Prop := peerReached = false → state = .syncing ∧ exitedNonzero = false ∧ retryPending = true
+  let firstDelayFixed : Prop := ∀ firstDelayMs, retryDelaysMs.head? = some firstDelayMs → firstDelayMs = config.firstRetryDelayMs.val
+  let delaysDouble : Prop := ∀ pair ∈ retryDelaysMs.zip retryDelaysMs.tail, pair.2 = min (2 * pair.1) maxDelayMs
+  let retriesStopWhenReady : Prop := state = .ready → retryPending = false
+  registrationStops ∧ peerKeepsSyncing ∧ firstDelayFixed ∧ delaysDouble ∧ retriesStopWhenReady
+
 /-<proposition>each hub error has one http status-/
 def ErrorStatus (error : HubError) (status : StatusCode) : Prop :=
   match error with
@@ -227,12 +246,18 @@ def ErrorStatus (error : HubError) (status : StatusCode) : Prop :=
 /- IO -/
 
 structure DataHubIO where
-  loadStores : IO HubStores
-  appendRecord : Record → IO Unit
-  writeFileWithRecord : FileName → FileBytes → Record → IO Unit
-  eraseFileWithTombstone : FileName → Record → IO Unit
+  latestRecord : RecordKey → IO (Option Record)
+  recordsAfter : Sequence → Length → IO RecordLog
+  recordCount : IO Sequence
+  readFile : FileName → IO (Option FileBytes)
+  appendRecord : (Sequence → Record) → IO Record
+  writeFileWithRecord : FileBytes → (Sequence → Record) → IO Record
+  eraseFileWithTombstone : (Sequence → Record) → IO Record
+  appendSynced : RecordLog → IO Unit
+  putSyncedFile : FileName → FileBytes → IO Unit
   bindLoopback : IpAddress → Port → IO Bool
   registerRoute : CorporaId → ServiceName → Port → IO Bool
-  pullFromPeer : PeerAddress → Sequence → IO HubStores
+  pullPage : PeerAddress → CorporaId → Sequence → IO (Option RecordLog)
+  pullFile : PeerAddress → CorporaId → FileName → IO (Option FileBytes)
 
 end DataHub

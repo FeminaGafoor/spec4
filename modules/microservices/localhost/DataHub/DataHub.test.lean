@@ -22,8 +22,6 @@ abbrev StateName := String
 
 abbrev JsonText := String
 
-abbrev Msec := Nat
-
 abbrev ExePath := String
 
 abbrev FixtureFileName := String
