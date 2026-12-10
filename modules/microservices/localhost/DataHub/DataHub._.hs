@@ -6,7 +6,7 @@
 module DataHub
   ( Port, mkPort, RawPort (..), Label, mkLabel, RawLabel (..), CorporaId, ServiceName, RecordKey, FileName
   , IpAddress (..), PeerAddress (..), FolderPath (..), HeaderName, HttpMethod, StatusCode
-  , UrlPath (..), Length, ByteCount, Sequence, Msec, RawAfter (..), PageLimit, mkPageLimit, RetryDelays, mkRetryDelays
+  , UrlPath (..), Length, ByteCount, Sequence, Msec, RawAfter (..), PageLimit, mkPageLimit
   , RecordBody (..), RawBody (..), mkRecordBody, FileBytes, mkFileBytes
   , RecordKind (..), Record (..), HubState (..), HubStateVar, HubError (..), HubRoute (..)
   , DataHubConfig (..), DataHubSettings (..), DataHubConstants (..), dataHubConstants
@@ -80,9 +80,6 @@ newtype RawAfter = RawAfter ByteString deriving (Eq, Show)
 -- records per sync page above zero · constructor hidden
 newtype PageLimit = PageLimit Length deriving (Eq, Show)
 
--- first and max retry delays above zero with first at most max · constructor hidden
-newtype RetryDelays = RetryDelays (Msec, Msec) deriving (Eq, Show)
-
 newtype RecordBody = RecordBody Text deriving (Eq, Show)
 
 -- request body bytes before validation
@@ -114,14 +111,15 @@ data DataHubConfig = DataHubConfig
   , syncPeer :: Maybe PeerAddress }
 
 -- settings supplied by the implementation
-data DataHubSettings = DataHubSettings { maxPageRecords :: PageLimit, peerRetryDelays :: RetryDelays }
+newtype DataHubSettings = DataHubSettings { maxPageRecords :: PageLimit }
 
 -- constants pinned by steps 1 and 2 · registry constants come from LhRegistry
 data DataHubConstants = DataHubConstants
   { serviceName :: ServiceName, loopbackAddress :: IpAddress, maxLabelLength :: Length, maxFileBytes :: ByteCount
+  , maxRetryDelay :: Msec, firstRetryDelay :: Msec
   , recordsPath :: UrlPath, filesPath :: UrlPath, statePath :: UrlPath, corporaHeader :: HeaderName }
 
--- datahub 127.0.0.1 63 10485760 /records /files /state X-Sapi4-Corpora
+-- datahub 127.0.0.1 63 10485760 60000 1000 /records /files /state X-Sapi4-Corpora
 dataHubConstants :: DataHubConstants
 
 -- ValidLabel as runtime validation · raw text stays distinct from Label
@@ -130,9 +128,6 @@ mkLabel :: RawLabel -> Maybe Label
 mkPort :: RawPort -> Maybe Port
 
 mkPageLimit :: Length -> Maybe PageLimit
-
--- first delay then max delay
-mkRetryDelays :: Msec -> Msec -> Maybe RetryDelays
 
 -- utf-8 text · invalid bytes have no contract status
 mkRecordBody :: RawBody -> Maybe RecordBody
@@ -146,7 +141,7 @@ parseStartArguments :: [Text] -> Maybe DataHubConfig
 startState :: Maybe PeerAddress -> HubState
 
 -- StartFailures: firstRetryDelayMs then doubling capped at maxRetryDelayMs
-retryDelays :: RetryDelays -> [Msec]
+retryDelays :: [Msec]
 
 -- CallAtKey and SyncPageCall shapes
 classifyRequest :: HttpMethod -> UrlPath -> Maybe RawAfter -> HubRoute
@@ -227,7 +222,7 @@ dataHubIO :: DataHubIO
 
 -- SyncCatchesUp: pages after recordCount until empty then live files then ready
 -- StartFailures: an unreachable peer keeps syncing and retries after retryDelays until ready
-syncFromPeer :: DataHubIO -> HubStoreIO -> DataHubSettings -> CorporaId -> PeerAddress -> HubStateVar -> IO ()
+syncFromPeer :: DataHubIO -> HubStoreIO -> CorporaId -> PeerAddress -> HubStateVar -> IO ()
 
 -- classify guard decide store · errors via errorStatus with an empty body
 hubApp :: DataHubSettings -> CorporaId -> HubStoreIO -> HubStateVar -> Wai.Application
