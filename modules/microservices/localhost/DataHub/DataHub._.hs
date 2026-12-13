@@ -1,7 +1,7 @@
 -- DataHub._.hs blueprint from step 1 spec and step 2 contract
 -- declarations only · not compiled · excluded from build inputs
 -- step 5 copies exports order and section comments one-to-one into DataHub.hs
--- no FFI: lmdb through append4 · http through warp wai and http-client
+-- no FFI: records db through append4 · files db as sha256 named files · http through warp wai and http-client
 
 module DataHub
   ( Port, mkPort, RawPort (..), Label, mkLabel, RawLabel (..), CorporaId, ServiceName, RecordKey, FileName
@@ -124,6 +124,22 @@ data DataHubConstants = DataHubConstants
 -- datahub 127.0.0.1 63 10485760 60000 1000 /records /files /state X-Sapi4-Corpora registry.sapi4.localhost /registrations
 dataHubConstants :: DataHubConstants
 
+-- wire names from the step 2 contract shapes and http
+data WireNames = WireNames
+  { afterQuery, jsonContentType, bytesContentType :: ByteString
+  , sequenceField, keyField, kindField, bodyField, fileNameField, stateField, portField :: Text
+  , putKind, tombstoneKind, emptyState, syncingState, readyState, httpScheme :: Text }
+
+-- after application/json application/octet-stream sequence key kind body fileName state port put tombstone empty syncing ready http://
+wireNames :: WireNames
+
+-- inside dataFolder · only openHubStore reads it · pending team review
+data StoreLayout = StoreLayout
+  { journalFile, blobFolder, tempFolder :: FilePath, recordPrefix, latestPrefix, filePrefix :: Text }
+
+-- records.append4 files files/tmp records/ latest/ files/
+storeLayout :: StoreLayout
+
 -- ValidLabel as runtime validation · raw text stays distinct from Label
 mkLabel :: RawLabel -> Maybe Label
 
@@ -192,7 +208,7 @@ encodeRegistration :: Port -> Lazy.ByteString
 
 -- io.
 
--- lmdb records log and files db of one corpora
+-- records db in append4 · files db keeps latest bytes by sha256 · file written before its pointer commits
 data HubStoreIO = HubStoreIO
   { latestRecord :: RecordKey -> IO (Maybe Record)
   , recordsAfter :: Sequence -> PageLimit -> IO [Record]
