@@ -6,7 +6,8 @@
 
 module DataHub
   ( Port, mkPort, RawPort (..), RawLabel (..), CorporaId, mkCorporaId, RecordKey, mkRecordKey, ServiceName
-  , FileHash, hashFile, IpAddress (..), HostName (..), FolderPath (..), HeaderName, HttpMethod, StatusCode
+  , FileHash, hashFile, mkFileHash, portNumber, corporaText, keyText, hashText, fileContent, bodyText, pageLimitValue
+  , IpAddress (..), HostName (..), FolderPath (..), HeaderName, HttpMethod, StatusCode
   , UrlPath (..), Length, ByteCount, Sequence, Msec, PageLimit, mkPageLimit
   , RecordBody, RawBody (..), BodyRejection (..), mkRecordBody, FileBytes, mkFileBytes
   , RecordKind (..), Record (..), HubState (..), HubStateVar, HubError (..)
@@ -18,6 +19,7 @@ module DataHub
   ) where
 
 import Control.Concurrent.STM (TVar)
+import Data.Aeson (FromJSON, ToJSON)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Lazy as Lazy
 import Data.Map.Strict (Map)
@@ -95,6 +97,11 @@ data Record = Record
   { recordSequence :: Sequence, recordKey :: RecordKey, recordKind :: RecordKind
   , recordBody :: RecordBody, recordFileHash :: Maybe FileHash } deriving (Eq, Show)
 
+-- {"sequence","key","kind","body","fileHash"} · the only record json schema · parsing validates through mkRecordKey and mkFileHash
+instance ToJSON Record
+
+instance FromJSON Record
+
 data HubState = Empty | Syncing | Ready | Diverged deriving (Eq, Show)
 
 type HubStateVar = TVar HubState
@@ -116,12 +123,13 @@ data HubRoute
 
 -- constants pinned by steps 1 and 2 · registry host and path pinned by the LhRegistry spec and contract
 data DataHubConstants = DataHubConstants
-  { serviceName :: ServiceName, loopbackAddress :: IpAddress, maxKeyLength :: Length
+  { serviceName :: ServiceName, loopbackAddress :: IpAddress, maxKeyLength, maxLabelLength :: Length
   , maxRecordBodyBytes, maxFileBytes :: ByteCount
   , recordsPath, filesPath, statePath, registrationsPath :: UrlPath, corporaHeader :: HeaderName
   , registryHost :: HostName }
 
--- datahub 127.0.0.1 63 1048576 10485760 /records /files /state /registrations X-Sapi4-Corpora registry.sapi4.localhost
+-- maxLabelLength is the LhRegistry ValidLabel limit for corpora ids
+-- datahub 127.0.0.1 63 63 1048576 10485760 /records /files /state /registrations X-Sapi4-Corpora registry.sapi4.localhost
 dataHubConstants :: DataHubConstants
 
 -- wire names from the step 2 contract shapes and http
@@ -148,8 +156,27 @@ mkRecordKey :: RawLabel -> Maybe RecordKey
 
 hashFile :: FileBytes -> FileHash
 
+-- exactly 64 lowercase hex digits
+mkFileHash :: Text -> Maybe FileHash
+
+-- read only accessors · values leave the hidden constructors only through these
+portNumber :: Port -> Word16
+
+corporaText :: CorporaId -> Text
+
+keyText :: RecordKey -> Text
+
+hashText :: FileHash -> Text
+
+fileContent :: FileBytes -> ByteString
+
+bodyText :: RecordBody -> Text
+
+pageLimitValue :: PageLimit -> Length
+
 mkPageLimit :: Length -> Maybe PageLimit
 
+-- runs after readBodyCapped so an oversized body is TooLarge before it is decoded
 mkRecordBody :: RawBody -> Either BodyRejection RecordBody
 
 mkFileBytes :: RawBody -> Maybe FileBytes
@@ -194,7 +221,7 @@ liveFiles :: [Record] -> Map RecordKey FileHash
 -- ErrorStatus: 400 403 404 409 410 413
 errorStatus :: HubError -> StatusCode
 
--- {"sequence","key","kind","body","fileHash"}
+-- encode through the ToJSON Record instance
 encodeRecord :: Record -> Lazy.ByteString
 
 -- {"state": "empty" | "syncing" | "ready" | "diverged"}
@@ -213,8 +240,9 @@ data HubStoreIO = HubStoreIO
   , appendRecord :: (Sequence -> Record) -> IO Record
     -- FileWriteWithRecord: file and record together or not at all
   , writeFileWithRecord :: FileBytes -> (Sequence -> Record) -> IO Record
-    -- DeleteWritesTombstone: tombstone then erase only that key's file
-  , eraseFileWithTombstone :: RecordKey -> (Sequence -> Record) -> IO Record
+    -- DeleteWritesTombstone: deleteResult runs on the latest record inside the write lock so a second delete answers Gone
+    -- then the tombstone and erasing only that key's file
+  , eraseFileWithTombstone :: RecordKey -> (Maybe Record -> Either HubError (Sequence -> Record)) -> IO (Either HubError Record)
   , appendSynced :: [Record] -> IO ()
   , putSyncedFile :: RecordKey -> FileBytes -> IO ()
     -- returns once recordCount passes the sequence or the wait ends · woken by appends not by a timer

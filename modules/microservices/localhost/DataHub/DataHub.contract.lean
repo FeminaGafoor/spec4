@@ -26,7 +26,7 @@ def Admitted (config : DataHubConfig) (request : HubRequest) : Prop :=
 
 /-<contract>GET /records/notes with X-Sapi4-Corpora c8 at hub c7 -> 403 store unchanged-/
 /-<contract>GET /records/notes with two X-Sapi4-Corpora c7 headers -> 403-/
-/-<contract>GET /records/notes with X-Sapi4-Corpora " c7" or no corpora header -> 403-/
+/-<contract>GET /records/notes with X-Sapi4-Corpora C7 or no corpora header -> 403-/
 def CallGuard (config : DataHubConfig) (storesBefore storesAfter : HubStores) (request : HubRequest)
     (result : Except HubError Unit) (response : HubResponse) : Prop :=
   let corporaChecked : Prop := OwnCorporaOnly config request.corporaHeaderValues storesBefore storesAfter result
@@ -37,13 +37,16 @@ def CallGuard (config : DataHubConfig) (storesBefore storesAfter : HubStores) (r
 /-<contract>PUT /records/report body "x" when file report exists -> 200 and file report erased-/
 /-<contract>PUT /records/Notes body "hi" -> 400 store unchanged-/
 /-<contract>PUT /records/notes body bytes ff fe -> 400 store unchanged-/
-/-<contract>PUT /records/notes body 1048577 bytes -> 413 store unchanged-/
+/-<contract>PUT /records/notes body 1048577 bytes valid or not as utf-8 -> 413 store unchanged before decoding-/
 def PutRecordCall (config : DataHubConfig) (hashOf : HashFunction) (contractConfig : DataHubContractConfig)
     (role : HubRole) (key : RecordKey) (newRecord : Record) (storesBefore storesAfter : HubStores)
     (request : HubRequest) (result : Except HubError Unit) (response : HubResponse) : Prop :=
   let isCall : Prop := CallAtKey contractConfig.recordsPath.val "PUT" key request
   let bodyText : Option RecordBody := String.fromUTF8? (request.body.getD ByteArray.empty)
   let decoded : Prop := ∃ text, bodyText = some text
+  let bodySize : ByteCount := (request.body.getD ByteArray.empty).size
+  let sizeFirst : Prop := ValidKey config key ∧ config.maxRecordBodyBytes.val < bodySize
+  let refusedLarge : Prop := storesAfter = storesBefore ∧ response.status = 413
   let textWritten : Prop :=
     ∀ text, bodyText = some text → newRecord.body = text ∧ RecordWrite config hashOf storesBefore storesAfter newRecord result
   let invalidText : Prop := storesAfter = storesBefore ∧ response.status = 400
@@ -51,7 +54,7 @@ def PutRecordCall (config : DataHubConfig) (hashOf : HashFunction) (contractConf
     match result with
     | .ok () => response.status = 200 ∧ response.record = some newRecord
     | .error error => ErrorStatus error response.status
-  let handled : Prop := if decoded then textWritten ∧ answered else invalidText
+  let handled : Prop := if sizeFirst then refusedLarge else if decoded then textWritten ∧ answered else invalidText
   isCall ∧ Admitted config request ∧ role = .lead → newRecord.key = key ∧ handled
 
 /-<contract>GET /records/notes -> 200 the same json as the put above-/

@@ -27,7 +27,8 @@ data HubRole = Lead | Follower deriving (Eq, Show)
 -- {"check": record | null, "records": [record, ...]}
 data FollowPage = FollowPage { checkRecord :: Maybe Record, pageRecords :: [Record] } deriving (Eq, Show)
 
--- the peer is unreachable and is retried · or it refused the corpora and the follower diverges
+-- 403 or a page decodeFollowPage rejects is PeerRefused and the follower diverges
+-- a connection error timeout 5xx or any other status is PeerUnreachable and is retried
 data PullFailure = PeerUnreachable | PeerRefused deriving (Eq, Show)
 
 -- settings from the start arguments
@@ -96,6 +97,8 @@ dataHubSyncIO :: DataHubSyncIO
 followAnswer :: HubStoreIO -> PageLimit -> Sequence -> Msec -> IO FollowPage
 
 -- KeepsFollowing: long polls the lead until diverged · pulls files of new live records before appending them
+-- a pulled file whose hash differs from its record adds the next pages with wait 0 to the batch
+-- the batch is appended only once every live file in it matches its latest record
 -- an unreachable lead is retried after retryDelays while reads keep being served · a refused pull diverges
 followLead :: DataHubSyncIO -> HubStoreIO -> DataHubSettings -> CorporaId -> PeerAddress -> HubStateVar -> IO ()
 
