@@ -256,10 +256,13 @@ def registrationPathOf (config : DataHubTestConfig) (line : String) : Option Url
   let host : String := (hostPair.map (fun pair => pair[1]!)).getD ""
   if event == "request" && method == "PUT" && host.startsWith config.registryHost then some path else none
 
+def hexDigit (character : Char) : Nat :=
+  if character.isDigit then character.toNat - '0'.toNat else character.toLower.toNat - 'a'.toNat + 10
+
 def bytesOfHex (hex : HexText) : ByteArray :=
-  let digits : List Char := hex.toList
-  let pairs : List String := (List.range (digits.length / 2)).map (fun index => String.ofList [digits[2 * index]!, digits[2 * index + 1]!])
-  ByteArray.mk (pairs.filterMap (fun pair => (TestEnv.hexValue? pair).map (fun value => value.toUInt8))).toArray
+  let digits : List Nat := hex.toList.map hexDigit
+  let byteAt (index : Nat) : UInt8 := (16 * digits[2 * index]! + digits[2 * index + 1]!).toUInt8
+  ByteArray.mk ((List.range (digits.length / 2)).map byteAt).toArray
 
 def requestBody (request : HubCall) : ByteArray :=
   match request.text, request.hex, request.size with

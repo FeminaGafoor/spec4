@@ -90,15 +90,16 @@ def ReadsNeverWaitForSync (reading : Bool) (result : Except HubError Unit) : Pro
     error = .badKey ∨ error = .wrongCorpora ∨ error = .notFound ∨ error = .gone
   reading → ∀ error, result = .error error → readError error
 
-/-<proposition>the lead answers a follow call once a record after it exists or the capped wait ends-/
+/-<proposition>the lead answers a follow call once a record after it exists when the follower is ahead or when the capped wait ends-/
 def FollowAnswer (sync : SyncConfig) (pageLimit : Length) (leadLog : RecordLog) (after : Sequence)
     (askedWaitMs waitedMs : Msec) (answered : Bool) (checkRecord : Option Record) (page : RecordLog) : Prop :=
   let hasNewRecord : Prop := after < leadLog.length
+  let followerAhead : Prop := leadLog.length < after
   let waitLimitMs : Msec := min askedWaitMs sync.maxFollowWaitMs.val
   let waitOver : Prop := waitLimitMs ≤ waitedMs
   let checkSent : Prop := checkRecord = if after = 0 then none else leadLog[after - 1]?
   let pageSent : Prop := page = (leadLog.drop after).take pageLimit
-  (answered ↔ hasNewRecord ∨ waitOver) ∧ (answered → checkSent ∧ pageSent)
+  (answered ↔ hasNewRecord ∨ followerAhead ∨ waitOver) ∧ (answered → checkSent ∧ pageSent)
 
 /-<proposition>a follower glues a page only when the logs match and otherwise flags diverged and glues nothing-/
 def FollowStep (config : DataHubConfig) (hashOf : HashFunction) (pageLimit : Length) (peerCorpora : CorporaId)
