@@ -17,7 +17,7 @@ supportInterpreter = true
 [[lean_lib]]
 name = "DataHub"
 srcDir = "modules/microservices/localhost/DataHub"
-roots = ["«DataHub.spec»", "«DataHub.contract»", "«DataHub.test»"]
+roots = ["«DataHub.spec»", "«DataHub.Sync.spec»", "«DataHub.contract»", "«DataHub.Sync.contract»", "«DataHub.test»"]
 
 # step 5 verification runner · main lives in the step 3 test file
 [[lean_exe]]

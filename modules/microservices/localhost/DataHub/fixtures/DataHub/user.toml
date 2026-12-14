@@ -1,108 +1,182 @@
 # Pure code
 # each step is one step 3 FixtureStep · action is a TestAction · expected is an Expectation
-# json replies are compared after parsing · size checks a body of that many fill bytes
+# json replies are compared after parsing · size checks a body of that many bytes of fill which defaults to a
 
 [cases.user-write-read-delete]
 kind = "user"
-covers = ["putRecordCall", "recordWrite", "recordsAppendOnly", "getRecordCall", "latestRecordWins", "putFileCall", "fileWriteWithRecord", "getFileCall", "deleteRecordCall", "deleteWritesTombstone"]
+covers = ["putRecordCall", "recordWrite", "recordsAppendOnly", "getRecordCall", "recordRead", "putFileCall", "fileWriteWithRecord", "getFileCall", "fileRead", "deleteRecordCall", "deleteWritesTombstone", "filesMatchRecords", "errorStatus"]
 
 [[cases.user-write-read-delete.steps]]
 action.startHub = { start = { hub = "a", corpora = "c7", port = 51400 } }
 expected = "done"
 
 [[cases.user-write-read-delete.steps]]
-action.call = { hub = "a", request = { method = "PUT", path = "/records/notes", corpora = "c7", text = "hi" } }
-expected.replied = { reply = { status = 200, json = '{"sequence":1,"key":"notes","kind":"put","body":"hi","fileName":null}' } }
+action.call = { hub = "a", request = { method = "PUT", path = "/records/notes", corpora = ["c7"], text = "hi" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":1,"key":"notes","kind":"put","body":"hi","fileHash":null}' } }
 
 [[cases.user-write-read-delete.steps]]
-action.call = { hub = "a", request = { method = "GET", path = "/records/notes", corpora = "c7" } }
-expected.replied = { reply = { status = 200, json = '{"sequence":1,"key":"notes","kind":"put","body":"hi","fileName":null}' } }
+action.call = { hub = "a", request = { method = "GET", path = "/records/notes", corpora = ["c7"] } }
+expected.replied = { reply = { status = 200, json = '{"sequence":1,"key":"notes","kind":"put","body":"hi","fileHash":null}' } }
 
 [[cases.user-write-read-delete.steps]]
-action.call = { hub = "a", request = { method = "PUT", path = "/records/notes", corpora = "c7", text = "hello" } }
-expected.replied = { reply = { status = 200, json = '{"sequence":2,"key":"notes","kind":"put","body":"hello","fileName":null}' } }
+action.call = { hub = "a", request = { method = "PUT", path = "/records/notes", corpora = ["c7"], text = "hello" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":2,"key":"notes","kind":"put","body":"hello","fileHash":null}' } }
 
 [[cases.user-write-read-delete.steps]]
-action.call = { hub = "a", request = { method = "GET", path = "/records/notes", corpora = "c7" } }
-expected.replied = { reply = { status = 200, json = '{"sequence":2,"key":"notes","kind":"put","body":"hello","fileName":null}' } }
+action.call = { hub = "a", request = { method = "GET", path = "/records/notes", corpora = ["c7"] } }
+expected.replied = { reply = { status = 200, json = '{"sequence":2,"key":"notes","kind":"put","body":"hello","fileHash":null}' } }
 
 [[cases.user-write-read-delete.steps]]
-action.call = { hub = "a", request = { method = "PUT", path = "/files/report", corpora = "c7", size = 1024 } }
-expected.replied = { reply = { status = 200, json = '{"sequence":3,"key":"report","kind":"put","body":"","fileName":"report"}' } }
+action.call = { hub = "a", request = { method = "PUT", path = "/files/report", corpora = ["c7"], size = 1024 } }
+expected.replied = { reply = { status = 200, json = '{"sequence":3,"key":"report","kind":"put","body":"","fileHash":"2edc986847e209b4016e141a6dc8716d3207350f416969382d431539bf292e4a"}' } }
 
 [[cases.user-write-read-delete.steps]]
-action.call = { hub = "a", request = { method = "GET", path = "/files/report", corpora = "c7" } }
+action.call = { hub = "a", request = { method = "PUT", path = "/files/copy", corpora = ["c7"], size = 1024 } }
+expected.replied = { reply = { status = 200, json = '{"sequence":4,"key":"copy","kind":"put","body":"","fileHash":"2edc986847e209b4016e141a6dc8716d3207350f416969382d431539bf292e4a"}' } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/files/memo", corpora = ["c7"], size = 16, fill = "b" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":5,"key":"memo","kind":"put","body":"","fileHash":"2e61afd25d3ca76a0ee265dbc22ba5e9d844dc93ac5f2e37199a34fcbdcb5a52"}' } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "DELETE", path = "/records/report", corpora = ["c7"] } }
+expected.replied = { reply = { status = 200, json = '{"sequence":6,"key":"report","kind":"tombstone","body":"","fileHash":null}' } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/records/report", corpora = ["c7"] } }
+expected.replied = { reply = { status = 410 } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/files/report", corpora = ["c7"] } }
+expected.replied = { reply = { status = 410 } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/files/copy", corpora = ["c7"] } }
 expected.replied = { reply = { status = 200, size = 1024 } }
 
 [[cases.user-write-read-delete.steps]]
-action.call = { hub = "a", request = { method = "DELETE", path = "/records/report", corpora = "c7" } }
-expected.replied = { reply = { status = 200, json = '{"sequence":4,"key":"report","kind":"tombstone","body":"","fileName":"report"}' } }
+action.call = { hub = "a", request = { method = "GET", path = "/files/memo", corpora = ["c7"] } }
+expected.replied = { reply = { status = 200, size = 16, fill = "b" } }
 
 [[cases.user-write-read-delete.steps]]
-action.call = { hub = "a", request = { method = "GET", path = "/records/report", corpora = "c7" } }
+action.call = { hub = "a", request = { method = "DELETE", path = "/records/report", corpora = ["c7"] } }
+expected.replied = { reply = { status = 410 } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/records/memo", corpora = ["c7"], text = "m" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":7,"key":"memo","kind":"put","body":"m","fileHash":null}' } }
+
+[[cases.user-write-read-delete.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/files/memo", corpora = ["c7"] } }
 expected.replied = { reply = { status = 404 } }
 
 [[cases.user-write-read-delete.steps]]
-action.call = { hub = "a", request = { method = "GET", path = "/files/report", corpora = "c7" } }
-expected.replied = { reply = { status = 404 } }
+action.call = { hub = "a", request = { method = "GET", path = "/records?after=5", corpora = ["c7"] } }
+expected.replied = { reply = { status = 200, json = '{"check":{"sequence":5,"key":"memo","kind":"put","body":"","fileHash":"2e61afd25d3ca76a0ee265dbc22ba5e9d844dc93ac5f2e37199a34fcbdcb5a52"},"records":[{"sequence":6,"key":"report","kind":"tombstone","body":"","fileHash":null},{"sequence":7,"key":"memo","kind":"put","body":"m","fileHash":null}]}' } }
 
-[[cases.user-write-read-delete.steps]]
-action.call = { hub = "a", request = { method = "GET", path = "/records?after=0", corpora = "c7" } }
-expected.replied = { reply = { status = 200, json = '[{"sequence":1,"key":"notes","kind":"put","body":"hi","fileName":null},{"sequence":2,"key":"notes","kind":"put","body":"hello","fileName":null},{"sequence":3,"key":"report","kind":"put","body":"","fileName":"report"},{"sequence":4,"key":"report","kind":"tombstone","body":"","fileName":"report"}]' } }
-
-[[cases.user-write-read-delete.steps]]
-action.call = { hub = "a", request = { method = "PUT", path = "/files/memo", corpora = "c7", size = 16 } }
-expected.replied = { reply = { status = 200, json = '{"sequence":5,"key":"memo","kind":"put","body":"","fileName":"memo"}' } }
-
-[[cases.user-write-read-delete.steps]]
-action.call = { hub = "a", request = { method = "PUT", path = "/records/memo", corpora = "c7", text = "m" } }
-expected.replied = { reply = { status = 200, json = '{"sequence":6,"key":"memo","kind":"put","body":"m","fileName":null}' } }
-
-[[cases.user-write-read-delete.steps]]
-action.call = { hub = "a", request = { method = "GET", path = "/files/memo", corpora = "c7" } }
-expected.replied = { reply = { status = 404 } }
-[cases.user-sync-new-machine]
+[cases.user-follower-follows]
 kind = "user"
-covers = ["startArguments", "syncStateMoves", "syncCatchesUp", "syncPageCall", "stateCall"]
+covers = ["startArguments", "roleFromPeer", "syncStateMoves", "followStep", "keepsFollowing", "followerReadOnly", "followerWriteCall", "writesKeepState", "stateCall"]
 
-[[cases.user-sync-new-machine.steps]]
+[[cases.user-follower-follows.steps]]
 action.startHub = { start = { hub = "a", corpora = "c7", port = 51400 } }
 expected = "done"
 
-[[cases.user-sync-new-machine.steps]]
-action.call = { hub = "a", request = { method = "PUT", path = "/records/notes", corpora = "c7", text = "hi" } }
-expected.replied = { reply = { status = 200, json = '{"sequence":1,"key":"notes","kind":"put","body":"hi","fileName":null}' } }
+[[cases.user-follower-follows.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/records/notes", corpora = ["c7"], text = "hi" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":1,"key":"notes","kind":"put","body":"hi","fileHash":null}' } }
 
-[[cases.user-sync-new-machine.steps]]
-action.call = { hub = "a", request = { method = "PUT", path = "/files/report", corpora = "c7", size = 1024 } }
-expected.replied = { reply = { status = 200, json = '{"sequence":2,"key":"report","kind":"put","body":"","fileName":"report"}' } }
+[[cases.user-follower-follows.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/files/report", corpora = ["c7"], size = 1024 } }
+expected.replied = { reply = { status = 200, json = '{"sequence":2,"key":"report","kind":"put","body":"","fileHash":"2edc986847e209b4016e141a6dc8716d3207350f416969382d431539bf292e4a"}' } }
 
-[[cases.user-sync-new-machine.steps]]
+[[cases.user-follower-follows.steps]]
 action.startHub = { start = { hub = "b", corpora = "c7", port = 51401, peerPort = 51400 } }
 expected = "done"
 
-[[cases.user-sync-new-machine.steps]]
+[[cases.user-follower-follows.steps]]
 action.waitState = { hub = "b", state = "ready" }
 expected = "done"
 
-[[cases.user-sync-new-machine.steps]]
-action.call = { hub = "b", request = { method = "GET", path = "/records/notes", corpora = "c7" } }
-expected.replied = { reply = { status = 200, json = '{"sequence":1,"key":"notes","kind":"put","body":"hi","fileName":null}' } }
+[[cases.user-follower-follows.steps]]
+action.call = { hub = "b", request = { method = "GET", path = "/records/notes", corpora = ["c7"] } }
+expected.replied = { reply = { status = 200, json = '{"sequence":1,"key":"notes","kind":"put","body":"hi","fileHash":null}' } }
 
-[[cases.user-sync-new-machine.steps]]
-action.call = { hub = "b", request = { method = "GET", path = "/files/report", corpora = "c7" } }
+[[cases.user-follower-follows.steps]]
+action.call = { hub = "b", request = { method = "GET", path = "/files/report", corpora = ["c7"] } }
 expected.replied = { reply = { status = 200, size = 1024 } }
 
-[[cases.user-sync-new-machine.steps]]
-action.call = { hub = "b", request = { method = "GET", path = "/records?after=1", corpora = "c7" } }
-expected.replied = { reply = { status = 200, json = '[{"sequence":2,"key":"report","kind":"put","body":"","fileName":"report"}]' } }
+[[cases.user-follower-follows.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/records/todo", corpora = ["c7"], text = "x" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":3,"key":"todo","kind":"put","body":"x","fileHash":null}' } }
 
-[[cases.user-sync-new-machine.steps]]
-action.call = { hub = "b", request = { method = "GET", path = "/state", corpora = "c7" } }
+[[cases.user-follower-follows.steps]]
+action.waitReply = { hub = "b", request = { method = "GET", path = "/records/todo", corpora = ["c7"] }, reply = { status = 200, json = '{"sequence":3,"key":"todo","kind":"put","body":"x","fileHash":null}' } }
+expected = "done"
+
+[[cases.user-follower-follows.steps]]
+action.call = { hub = "b", request = { method = "PUT", path = "/records/notes", corpora = ["c7"], text = "no" } }
+expected.replied = { reply = { status = 409 } }
+
+[[cases.user-follower-follows.steps]]
+action.call = { hub = "b", request = { method = "DELETE", path = "/records/notes", corpora = ["c7"] } }
+expected.replied = { reply = { status = 409 } }
+
+[[cases.user-follower-follows.steps]]
+action.call = { hub = "b", request = { method = "PUT", path = "/files/extra", corpora = ["c7"], size = 16 } }
+expected.replied = { reply = { status = 409 } }
+
+[[cases.user-follower-follows.steps]]
+action.call = { hub = "b", request = { method = "GET", path = "/records/notes", corpora = ["c7"] } }
+expected.replied = { reply = { status = 200, json = '{"sequence":1,"key":"notes","kind":"put","body":"hi","fileHash":null}' } }
+
+[[cases.user-follower-follows.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/state", corpora = ["c7"] } }
 expected.replied = { reply = { status = 200, json = '{"state":"ready"}' } }
+
+[[cases.user-follower-follows.steps]]
+action.call = { hub = "b", request = { method = "GET", path = "/state", corpora = ["c7"] } }
+expected.replied = { reply = { status = 200, json = '{"state":"ready"}' } }
+
+[cases.user-follow-call]
+kind = "user"
+covers = ["followCall", "followAnswer"]
+
+[[cases.user-follow-call.steps]]
+action.startHub = { start = { hub = "a", corpora = "c7", port = 51400 } }
+expected = "done"
+
+[[cases.user-follow-call.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/records/notes", corpora = ["c7"], text = "one" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":1,"key":"notes","kind":"put","body":"one","fileHash":null}' } }
+
+[[cases.user-follow-call.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/records/notes", corpora = ["c7"], text = "two" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":2,"key":"notes","kind":"put","body":"two","fileHash":null}' } }
+
+[[cases.user-follow-call.steps]]
+action.call = { hub = "a", request = { method = "PUT", path = "/records/notes", corpora = ["c7"], text = "three" } }
+expected.replied = { reply = { status = 200, json = '{"sequence":3,"key":"notes","kind":"put","body":"three","fileHash":null}' } }
+
+[[cases.user-follow-call.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/records?after=1&wait=10000", corpora = ["c7"] } }
+expected.replied = { reply = { status = 200, json = '{"check":{"sequence":1,"key":"notes","kind":"put","body":"one","fileHash":null},"records":[{"sequence":2,"key":"notes","kind":"put","body":"two","fileHash":null},{"sequence":3,"key":"notes","kind":"put","body":"three","fileHash":null}]}' } }
+
+[[cases.user-follow-call.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/records?after=3&wait=1000", corpora = ["c7"] } }
+expected.replied = { reply = { status = 200, json = '{"check":{"sequence":3,"key":"notes","kind":"put","body":"three","fileHash":null},"records":[]}' } }
+
+[[cases.user-follow-call.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/records?after=0", corpora = ["c7"] } }
+expected.replied = { reply = { status = 200, json = '{"check":null,"records":[{"sequence":1,"key":"notes","kind":"put","body":"one","fileHash":null},{"sequence":2,"key":"notes","kind":"put","body":"two","fileHash":null},{"sequence":3,"key":"notes","kind":"put","body":"three","fileHash":null}]}' } }
+
+[[cases.user-follow-call.steps]]
+action.call = { hub = "a", request = { method = "GET", path = "/records?after=10", corpora = ["c7"] } }
+expected.replied = { reply = { status = 200, json = '{"check":null,"records":[]}' } }
+
 [cases.user-registers]
 kind = "user"
-covers = ["registersAfterListening", "startArguments", "registrationCall"]
+covers = ["registersAfterListening", "registrationCall"]
 
 [[cases.user-registers.steps]]
 action.startHub = { start = { hub = "a", corpora = "c7", port = 51400 } }
