@@ -1,24 +1,26 @@
--- DataHub._.hs blueprint from step 1 spec and step 2 contract
+-- DataHub._.hs blueprint from step 1 DataHub.spec and step 2 DataHub.contract
 -- declarations only · not compiled · excluded from build inputs
 -- step 5 copies exports order and section comments one-to-one into DataHub.hs
--- no FFI: records db through append4 · files db as sha256 named files · http through warp wai and http-client
+-- no FFI: records db through append4 · files db as plain files · http through warp and wai
+-- lead follower sync start and the http app live in DataHub.Sync which imports this module
 
 module DataHub
-  ( Port, mkPort, RawPort (..), Label, mkLabel, RawLabel (..), CorporaId, ServiceName, RecordKey, FileName
-  , IpAddress (..), HostName (..), PeerAddress (..), FolderPath (..), HeaderName, HttpMethod, StatusCode
-  , UrlPath (..), Length, ByteCount, Sequence, Msec, RawAfter (..), PageLimit, mkPageLimit
-  , RecordBody (..), RawBody (..), mkRecordBody, FileBytes, mkFileBytes
-  , RecordKind (..), Record (..), HubState (..), HubStateVar, HubError (..), HubRoute (..)
-  , DataHubConfig (..), DataHubSettings (..), DataHubConstants (..), dataHubConstants
-  , parseStartArguments, startState, retryDelays, classifyRequest, callGuard, latestResult, putRecord, fileRecord, tombstoneOf
-  , validateFileWrite, liveFileNames, errorStatus, encodeRecord, encodePage, encodeState, decodePage
-  , registrationPath, encodeRegistration
-  , HubStoreIO (..), openHubStore, DataHubIO (..), dataHubIO, syncFromPeer, hubApp, runDataHub
+  ( Port, mkPort, RawPort (..), RawLabel (..), CorporaId, mkCorporaId, RecordKey, mkRecordKey, ServiceName
+  , FileHash, hashFile, IpAddress (..), HostName (..), FolderPath (..), HeaderName, HttpMethod, StatusCode
+  , UrlPath (..), Length, ByteCount, Sequence, Msec, PageLimit, mkPageLimit
+  , RecordBody, RawBody (..), BodyRejection (..), mkRecordBody, FileBytes, mkFileBytes
+  , RecordKind (..), Record (..), HubState (..), HubStateVar, HubError (..)
+  , RawAfter (..), RawWait (..), SequenceQuery (..), HubRoute (..)
+  , DataHubConstants (..), dataHubConstants, WireNames (..), wireNames, StoreLayout (..), storeLayout
+  , parseAfter, parseWait, classifyRequest, callGuard, recordReadResult, fileReadResult, deleteResult
+  , putRecord, fileRecord, tombstoneOf, validateFileWrite, liveFiles, errorStatus, encodeRecord, encodeState
+  , HubStoreIO (..), openHubStore, readBodyCapped, bindLoopback
   ) where
 
 import Control.Concurrent.STM (TVar)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Lazy as Lazy
+import Data.Map.Strict (Map)
 import Data.Text (Text)
 import Data.Word (Word16)
 import Network.HTTP.Types (Method, Status)
@@ -35,26 +37,23 @@ newtype Port = Port Word16 deriving (Eq, Ord, Show)
 -- port argument before validation
 newtype RawPort = RawPort Text deriving (Eq, Show)
 
--- lowercase letters digits and inner hyphens within maxLabelLength · constructor hidden
-newtype Label = Label Text deriving (Eq, Ord, Show)
-
 -- label text from arguments path or header before validation
 newtype RawLabel = RawLabel Text deriving (Eq, Show)
 
-type CorporaId = Label
+-- ValidCorporaId: the LhRegistry ValidLabel rule so the route can register · constructor hidden
+newtype CorporaId = CorporaId Text deriving (Eq, Ord, Show)
 
-type ServiceName = Label
+-- ValidKey: ascii lowercase letters digits and inner hyphens within maxKeyLength · constructor hidden
+newtype RecordKey = RecordKey Text deriving (Eq, Ord, Show)
 
-type RecordKey = Label
+type ServiceName = Text
 
-type FileName = Label
+-- lowercase hex sha256 of the file bytes · constructor hidden
+newtype FileHash = FileHash Text deriving (Eq, Ord, Show)
 
 newtype IpAddress = IpAddress Text deriving (Eq, Show)
 
 newtype HostName = HostName Text deriving (Eq, Show)
-
--- host:port of the peer hub
-newtype PeerAddress = PeerAddress Text deriving (Eq, Show)
 
 newtype FolderPath = FolderPath FilePath deriving (Eq, Show)
 
@@ -75,16 +74,17 @@ type Sequence = Natural
 
 type Msec = Natural
 
--- after query value before validation
-newtype RawAfter = RawAfter ByteString deriving (Eq, Show)
-
--- records per sync page above zero · constructor hidden
+-- records per page above zero · constructor hidden
 newtype PageLimit = PageLimit Length deriving (Eq, Show)
 
+-- utf-8 text within maxRecordBodyBytes · constructor hidden
 newtype RecordBody = RecordBody Text deriving (Eq, Show)
 
 -- request body bytes before validation
 newtype RawBody = RawBody ByteString deriving (Eq, Show)
+
+-- invalid utf-8 answers 400 · over maxRecordBodyBytes answers 413
+data BodyRejection = InvalidText | BodyTooLarge deriving (Eq, Show)
 
 -- at most maxFileBytes · constructor hidden
 newtype FileBytes = FileBytes ByteString deriving (Eq, Show)
@@ -93,157 +93,138 @@ data RecordKind = Put | Tombstone deriving (Eq, Show)
 
 data Record = Record
   { recordSequence :: Sequence, recordKey :: RecordKey, recordKind :: RecordKind
-  , recordBody :: RecordBody, recordFileName :: Maybe FileName } deriving (Eq, Show)
+  , recordBody :: RecordBody, recordFileHash :: Maybe FileHash } deriving (Eq, Show)
 
-data HubState = Empty | Syncing | Ready deriving (Eq, Show)
+data HubState = Empty | Syncing | Ready | Diverged deriving (Eq, Show)
 
 type HubStateVar = TVar HubState
 
-data HubError = BadKey | WrongCorpora | NotFound | TooLarge | NotReady deriving (Eq, Show)
+data HubError = BadKey | WrongCorpora | NotFound | ReadOnly | Gone | TooLarge deriving (Eq, Show)
 
--- contract calls · every other method or path answers 404
+-- after query value before validation
+newtype RawAfter = RawAfter ByteString deriving (Eq, Show)
+
+-- wait query value before validation
+newtype RawWait = RawWait ByteString deriving (Eq, Show)
+
+data SequenceQuery = AfterAbsent | AfterNumber Sequence | AfterInvalid deriving (Eq, Show)
+
+-- contract calls · DELETE /files answers 405 · every other method or path answers 404
 data HubRoute
   = PutRecord RawLabel | GetRecord RawLabel | DeleteRecord RawLabel | PutFile RawLabel | GetFile RawLabel
-  | GetPage Sequence | GetState | UnknownRoute deriving (Eq, Show)
-
--- settings from the start arguments
-data DataHubConfig = DataHubConfig
-  { corporaId :: CorporaId, dataFolder :: FolderPath, hubPort :: Port, registryPort :: Port
-  , syncPeer :: Maybe PeerAddress }
-
--- settings supplied by the implementation
-newtype DataHubSettings = DataHubSettings { maxPageRecords :: PageLimit }
+  | DeleteFile | Follow SequenceQuery Msec | GetState | UnknownRoute deriving (Eq, Show)
 
 -- constants pinned by steps 1 and 2 · registry host and path pinned by the LhRegistry spec and contract
 data DataHubConstants = DataHubConstants
-  { serviceName :: ServiceName, loopbackAddress :: IpAddress, maxLabelLength :: Length, maxFileBytes :: ByteCount
-  , maxRetryDelay :: Msec, firstRetryDelay :: Msec
-  , recordsPath :: UrlPath, filesPath :: UrlPath, statePath :: UrlPath, corporaHeader :: HeaderName
-  , registryHost :: HostName, registrationsPath :: UrlPath }
+  { serviceName :: ServiceName, loopbackAddress :: IpAddress, maxKeyLength :: Length
+  , maxRecordBodyBytes, maxFileBytes :: ByteCount
+  , recordsPath, filesPath, statePath, registrationsPath :: UrlPath, corporaHeader :: HeaderName
+  , registryHost :: HostName }
 
--- datahub 127.0.0.1 63 10485760 60000 1000 /records /files /state X-Sapi4-Corpora registry.sapi4.localhost /registrations
+-- datahub 127.0.0.1 63 1048576 10485760 /records /files /state /registrations X-Sapi4-Corpora registry.sapi4.localhost
 dataHubConstants :: DataHubConstants
 
 -- wire names from the step 2 contract shapes and http
 data WireNames = WireNames
-  { afterQuery, jsonContentType, bytesContentType :: ByteString
-  , sequenceField, keyField, kindField, bodyField, fileNameField, stateField, portField :: Text
-  , putKind, tombstoneKind, emptyState, syncingState, readyState, httpScheme :: Text }
+  { afterQuery, waitQuery, jsonContentType, bytesContentType :: ByteString
+  , sequenceField, keyField, kindField, bodyField, fileHashField, stateField, checkField, recordsField, portField :: Text
+  , putKind, tombstoneKind, emptyState, syncingState, readyState, divergedState, httpScheme :: Text }
 
--- after application/json application/octet-stream sequence key kind body fileName state port put tombstone empty syncing ready http://
+-- after wait application/json application/octet-stream sequence key kind body fileHash state check records port put tombstone empty syncing ready diverged http://
 wireNames :: WireNames
 
--- inside dataFolder · only openHubStore reads it · pending team review
+-- inside dataFolder · only openHubStore reads it
 data StoreLayout = StoreLayout
   { journalFile, blobFolder, tempFolder :: FilePath, recordPrefix, latestPrefix, filePrefix :: Text }
 
--- records.append4 files files/tmp records/ latest/ files/
+-- records.append4 files files/tmp records/ latest/ files/ · a blob is files/<key>.<sha256> so two keys never share one
 storeLayout :: StoreLayout
-
--- ValidLabel as runtime validation · raw text stays distinct from Label
-mkLabel :: RawLabel -> Maybe Label
 
 mkPort :: RawPort -> Maybe Port
 
+mkCorporaId :: RawLabel -> Maybe CorporaId
+
+mkRecordKey :: RawLabel -> Maybe RecordKey
+
+hashFile :: FileBytes -> FileHash
+
 mkPageLimit :: Length -> Maybe PageLimit
 
--- utf-8 text · invalid bytes have no contract status
-mkRecordBody :: RawBody -> Maybe RecordBody
+mkRecordBody :: RawBody -> Either BodyRejection RecordBody
 
 mkFileBytes :: RawBody -> Maybe FileBytes
 
--- StartArguments: CORPORA DATA_FOLDER HUB_PORT REGISTRY_PORT [PEER] · Nothing exits nonzero without listening
-parseStartArguments :: [Text] -> Maybe DataHubConfig
+-- absent · a decimal sequence · anything else is invalid and answers 400
+parseAfter :: Maybe RawAfter -> SequenceQuery
 
--- SyncStateMoves from empty: syncing with a peer otherwise ready
-startState :: Maybe PeerAddress -> HubState
+-- a missing or invalid wait is 0
+parseWait :: Maybe RawWait -> Msec
 
--- StartFailures: firstRetryDelayMs then doubling capped at maxRetryDelayMs
-retryDelays :: [Msec]
+-- CallAtKey FollowCall StateCall and OtherCall shapes
+classifyRequest :: HttpMethod -> UrlPath -> Maybe RawAfter -> Maybe RawWait -> HubRoute
 
--- CallAtKey and SyncPageCall shapes
-classifyRequest :: HttpMethod -> UrlPath -> Maybe RawAfter -> HubRoute
+-- <!security-check>the header stops mistakes between corpora not attacks since local programs are trusted
+-- OwnCorporaOnly: exactly one corporaHeader with exactly this corpora id else WrongCorpora
+callGuard :: CorporaId -> [RawLabel] -> Either HubError ()
 
--- <!security-check>another corpora cannot read or change this one
--- CallGuard: wrongCorpora first then notReady for every call except GET /state
-callGuard :: CorporaId -> HubState -> Maybe RawLabel -> HubRoute -> Either HubError ()
+-- RecordRead: missing answers NotFound · tombstone answers Gone
+recordReadResult :: Maybe Record -> Either HubError Record
 
--- LatestRecordWins: missing or tombstone answers notFound
-latestResult :: Maybe Record -> Either HubError Record
+-- FileRead: missing or text only answers NotFound · tombstone answers Gone
+fileReadResult :: Maybe Record -> Either HubError FileHash
 
--- RecordWrite: put record without file · storing it erases the file of its key
+-- DeleteWritesTombstone: only a live latest record can be deleted
+deleteResult :: Maybe Record -> Either HubError ()
+
+-- RecordWrite: text put without file · storing it erases the file of its key
 putRecord :: RecordKey -> RecordBody -> Sequence -> Record
 
--- FileWriteWithRecord: put record with empty body pointing to the file of its key
-fileRecord :: FileName -> Sequence -> Record
+-- FileWriteWithRecord: put with empty body and the hash of the stored bytes
+fileRecord :: RecordKey -> FileHash -> Sequence -> Record
 
--- DeleteWritesTombstone: same key and fileName with empty body
-tombstoneOf :: Record -> Sequence -> Record
+-- tombstone with empty body and no file hash
+tombstoneOf :: RecordKey -> Sequence -> Record
 
--- PutFileCall: tooLarge before badKey
-validateFileWrite :: RawLabel -> RawBody -> Either HubError (FileName, FileBytes)
+-- PutFileCall: a Content-Length over maxFileBytes is TooLarge before the key is checked or the body read
+validateFileWrite :: RawLabel -> Maybe ByteCount -> Either HubError RecordKey
 
--- SyncCatchesUp files: keys whose latest record is a put with a file
-liveFileNames :: [Record] -> [FileName]
+-- FilesMatchRecords: the hash of every key whose latest record is a put with a file
+liveFiles :: [Record] -> Map RecordKey FileHash
 
--- ErrorStatus: 400 403 404 413 503
+-- ErrorStatus: 400 403 404 409 410 413
 errorStatus :: HubError -> StatusCode
 
--- {"sequence","key","kind","body","fileName"}
+-- {"sequence","key","kind","body","fileHash"}
 encodeRecord :: Record -> Lazy.ByteString
 
-encodePage :: [Record] -> Lazy.ByteString
-
--- {"state": "empty" | "syncing" | "ready"}
+-- {"state": "empty" | "syncing" | "ready" | "diverged"}
 encodeState :: HubState -> Lazy.ByteString
-
--- peer page validated into records · Nothing on any invalid field
-decodePage :: Lazy.ByteString -> Maybe [Record]
-
--- RegistrationCall: registrationsPath/{corporaId}/datahub at the registry host
-registrationPath :: CorporaId -> UrlPath
-
--- {"port": n}
-encodeRegistration :: Port -> Lazy.ByteString
 
 -- io.
 
--- records db in append4 · files db keeps latest bytes by sha256 · file written before its pointer commits
+-- records db in append4 · files db keeps latest bytes per key · file written and fsynced before its record commits
+-- a crash leaves at most an orphan blob which openHubStore removes · erasing a file frees its disk space
 data HubStoreIO = HubStoreIO
   { latestRecord :: RecordKey -> IO (Maybe Record)
   , recordsAfter :: Sequence -> PageLimit -> IO [Record]
   , recordCount :: IO Sequence
-  , readHubFile :: FileName -> IO (Maybe FileBytes)
+  , readHubFile :: RecordKey -> IO (Maybe FileBytes)
     -- RecordsAppendOnly: next sequence given inside the write transaction · a put also erases the file of its key
   , appendRecord :: (Sequence -> Record) -> IO Record
-    -- FileWriteWithRecord: file and record in one transaction
+    -- FileWriteWithRecord: file and record together or not at all
   , writeFileWithRecord :: FileBytes -> (Sequence -> Record) -> IO Record
-    -- DeleteWritesTombstone: tombstone and file erase in one transaction
-  , eraseFileWithTombstone :: (Sequence -> Record) -> IO Record
+    -- DeleteWritesTombstone: tombstone then erase only that key's file
+  , eraseFileWithTombstone :: RecordKey -> (Sequence -> Record) -> IO Record
   , appendSynced :: [Record] -> IO ()
-  , putSyncedFile :: FileName -> FileBytes -> IO ()
+  , putSyncedFile :: RecordKey -> FileBytes -> IO ()
+    -- returns once recordCount passes the sequence or the wait ends · woken by appends not by a timer
+  , awaitRecordAfter :: Sequence -> Msec -> IO ()
   }
 
 openHubStore :: FolderPath -> IO HubStoreIO
 
-data DataHubIO = DataHubIO
-  { -- <!security-check>listens only on loopback so other machines cannot reach the hub
-    bindLoopback :: IpAddress -> Port -> IO (Maybe Socket)
-    -- RegistersAfterListening: PUT at registryHost through the registry port · False exits nonzero
-  , registerRoute :: Port -> CorporaId -> ServiceName -> Port -> IO Bool
-    -- <!security-check>sends own corporaHeader so a peer of another corpora answers 403
-  , pullPage :: PeerAddress -> CorporaId -> Sequence -> IO (Maybe [Record])
-  , pullFile :: PeerAddress -> CorporaId -> FileName -> IO (Maybe FileBytes)
-  }
+-- reads at most the limit plus one byte · TooLarge without reading the rest
+readBodyCapped :: ByteCount -> Wai.Request -> IO (Either HubError RawBody)
 
-dataHubIO :: DataHubIO
-
--- SyncCatchesUp: pages after recordCount until empty then live files then ready
--- StartFailures: an unreachable peer keeps syncing and retries after retryDelays until ready
-syncFromPeer :: DataHubIO -> HubStoreIO -> CorporaId -> PeerAddress -> HubStateVar -> IO ()
-
--- classify guard decide store · errors via errorStatus with an empty body
-hubApp :: DataHubSettings -> CorporaId -> HubStoreIO -> HubStateVar -> Wai.Application
-
--- parse bind register then sync and serve · exits nonzero on bad arguments failed bind or refused registration
-runDataHub :: DataHubIO -> DataHubSettings -> [Text] -> IO ()
+-- <!security-check>listens only on loopback so other machines cannot reach the hub
+bindLoopback :: IpAddress -> Port -> IO (Maybe Socket)
